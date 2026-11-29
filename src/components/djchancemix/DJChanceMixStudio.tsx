@@ -23,6 +23,7 @@ import {
   ChevronUp,
   Activity,
   FolderPlus,
+  GraduationCap,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { usePlayer } from '@/lib/player/PlayerContext';
@@ -38,9 +39,14 @@ import {
   MixerEngineSnapshot,
   MixMode,
   PlaylistMixSettings,
+  SCRATCH_MODE_PRESETS,
+  ScratchSettings,
+  ScratchSkillMode,
+  ScratchTechniqueId,
   TrackAudioAnalysis,
 } from '@/types/djchancemix';
 import {
+  buildDiverseStudioMix,
   getRegisteredLocalAudioTracks,
   importAuthorizedLocalAudioFiles,
   playlistToDJSources,
@@ -59,6 +65,7 @@ import { EditPlaylistModal } from '@/components/playlist/EditPlaylistModal';
 import { DualDeckConsole } from './DualDeckConsole';
 import { MixSettingsPanel } from './MixSettingsPanel';
 import { MixQueuePanel } from './MixQueuePanel';
+import { ScratchTrainerPanel } from './ScratchTrainerPanel';
 
 const MIX_MODES: MixMode[] = [
   'automix',
@@ -93,6 +100,7 @@ export const DJChanceMixStudio: React.FC = () => {
   );
   const [showConsole, setShowConsole] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
+  const [showScratchTrainer, setShowScratchTrainer] = useState(false);
   const [showCreatePlaylistModal, setShowCreatePlaylistModal] = useState(false);
   const [editModalState, setEditModalState] = useState<{
     open: boolean;
@@ -186,7 +194,7 @@ export const DJChanceMixStudio: React.FC = () => {
         hasInitializedQueueRef.current = true;
         setActivePlaylistId(pl.id);
         setActivePlaylistName(pl.name);
-        const nextQueue = plTracks.length > 0 ? plTracks : sources.slice(0, 16);
+        const nextQueue = plTracks.length > 0 ? plTracks : buildDiverseStudioMix(sources, 24);
         queueRef.current = nextQueue;
         setQueue(nextQueue);
         const plSet = DJChanceMixConfigService.getPlaylistSettings(pl.id, configRef.current.defaultMode);
@@ -197,7 +205,7 @@ export const DJChanceMixStudio: React.FC = () => {
 
       if (!hasInitializedQueueRef.current && queueRef.current.length === 0 && sources.length > 0) {
         hasInitializedQueueRef.current = true;
-        const initialList = sources.slice(0, 18);
+        const initialList = buildDiverseStudioMix(sources, 30);
         queueRef.current = initialList;
         setQueue(initialList);
         setActivePlaylistName('ChanceTEK Studio Mix');
@@ -454,6 +462,7 @@ export const DJChanceMixStudio: React.FC = () => {
 
   const handlePlayTrackAt = useCallback(
     async (index: number, customQueue?: DJTrackSource[]) => {
+      engineRef.current.unlockDecksInUserGesture();
       const q = customQueue || queueRef.current;
       const target = q[index];
       if (!target) return;
@@ -473,17 +482,19 @@ export const DJChanceMixStudio: React.FC = () => {
 
   /**
    * 1-Click "Mix Playlist Now": loads any playlist (or Studio Mix), activates AutoMix if needed,
-   * starts Track 1 immediately, preloads Track 2 (distinct!), and mixes the ENTIRE playlist end-to-end!
+   * unlocks both decks for continuous iOS/Android/Desktop mixing, starts Track 1 immediately,
+   * preloads distinct Track 2, and mixes the ENTIRE playlist end-to-end!
    */
   const handleMixPlaylistNow = useCallback(
     async (playlistId: string | null) => {
+      engineRef.current.unlockDecksInUserGesture();
       let targetTracks: DJTrackSource[] = [];
       let targetName = 'ChanceTEK Studio Mix';
 
       if (playlistId === null) {
         targetTracks = activePlaylistId === null && queueRef.current.length > 0
           ? queueRef.current
-          : catalogTracks.slice(0, 24);
+          : buildDiverseStudioMix(catalogTracks, 30);
         setActivePlaylistId(null);
         setActivePlaylistName(targetName);
         setPlaylistMixSettings(null);
@@ -611,7 +622,7 @@ export const DJChanceMixStudio: React.FC = () => {
   );
 
   const handleSelectAllCatalog = useCallback(() => {
-    const list = catalogTracks.slice(0, 24);
+    const list = buildDiverseStudioMix(catalogTracks, 30);
     setActivePlaylistId(null);
     setActivePlaylistName('ChanceTEK Studio Mix');
     setPlaylistMixSettings(null);
@@ -894,7 +905,7 @@ export const DJChanceMixStudio: React.FC = () => {
               </span>
             </h1>
             <p className="text-xs sm:text-sm text-neutral-300 max-w-2xl">
-              <span className="text-brand-gold font-semibold">Let the music flow.</span> Continuous full-playlist AI AutoMix, BPM beat-locking, Camelot harmonic mixing, Club DJ Filter sweep, and manual Deck A / Deck B control.
+              <span className="text-brand-gold font-semibold">Touch. Scratch. Mix. Let the music flow.</span> Real-time AudioWorklet touchscreen vinyl scratching, continuous full-playlist AI AutoMix, BPM beat-locking, Camelot harmonic mixing, and Club DJ Filter sweep.
             </p>
           </div>
 
@@ -911,10 +922,22 @@ export const DJChanceMixStudio: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowCreatePlaylistModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-xs font-extrabold transition-all cursor-pointer"
+              onClick={() => setShowScratchTrainer((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-extrabold border transition-all cursor-pointer ${showScratchTrainer
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                : 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-400/35 text-emerald-300'
+                }`}
             >
-              <FolderPlus className="w-4 h-4" />
+              <GraduationCap className="w-4 h-4" />
+              <span>Scratch Trainer</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCreatePlaylistModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-white text-xs font-extrabold transition-all cursor-pointer"
+            >
+              <FolderPlus className="w-4 h-4 text-brand-gold" />
               <span>Create Playlist</span>
             </button>
 
@@ -922,8 +945,8 @@ export const DJChanceMixStudio: React.FC = () => {
               type="button"
               onClick={() => setShowConsole((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-extrabold border transition-all cursor-pointer ${showConsole
-                  ? 'bg-brand-gold/15 border-brand-gold/50 text-brand-gold'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                ? 'bg-brand-gold/15 border-brand-gold/50 text-brand-gold'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
                 }`}
             >
               <Sliders className="w-4 h-4" />
@@ -935,8 +958,8 @@ export const DJChanceMixStudio: React.FC = () => {
               type="button"
               onClick={() => setShowSettings((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl text-xs font-extrabold border transition-all cursor-pointer ${showSettings
-                  ? 'bg-brand-purple/30 border-brand-neon text-white'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                ? 'bg-brand-purple/30 border-brand-neon text-white'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
                 }`}
             >
               <SlidersHorizontal className="w-4 h-4 text-brand-gold" />
@@ -957,8 +980,8 @@ export const DJChanceMixStudio: React.FC = () => {
                   type="button"
                   onClick={() => handleSelectMode(m)}
                   className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${isSelected
-                      ? 'bg-gradient-to-br from-brand-gold/20 via-brand-purple/25 to-transparent border-brand-gold text-white shadow-[0_0_20px_rgba(245,195,68,0.18)]'
-                      : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/10 text-neutral-300'
+                    ? 'bg-gradient-to-br from-brand-gold/20 via-brand-purple/25 to-transparent border-brand-gold text-white shadow-[0_0_20px_rgba(245,195,68,0.18)]'
+                    : 'bg-white/[0.03] hover:bg-white/[0.08] border-white/10 text-neutral-300'
                     }`}
                 >
                   <p className={`text-xs font-extrabold ${isSelected ? 'text-brand-gold' : 'text-white'}`}>
@@ -1004,8 +1027,8 @@ export const DJChanceMixStudio: React.FC = () => {
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded-lg border ${activePlan.beatSyncEnabled
-                      ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
-                      : 'bg-white/5 border-white/10 text-neutral-400'
+                    ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                    : 'bg-white/5 border-white/10 text-neutral-400'
                     }`}
                 >
                   {activePlan.beatSyncEnabled
@@ -1201,8 +1224,8 @@ export const DJChanceMixStudio: React.FC = () => {
                 );
               }}
               className={`p-2.5 rounded-xl border transition-all cursor-pointer ${isShuffled
-                  ? 'bg-brand-purple/30 border-brand-gold text-brand-gold'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-400 hover:text-white'
+                ? 'bg-brand-purple/30 border-brand-gold text-brand-gold'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-400 hover:text-white'
                 }`}
               title="Smart Shuffle"
             >
@@ -1217,8 +1240,8 @@ export const DJChanceMixStudio: React.FC = () => {
                 setRepeatPlaylist(nextRep);
               }}
               className={`p-2.5 rounded-xl border transition-all cursor-pointer ${repeatPlaylist
-                  ? 'bg-brand-purple/30 border-brand-gold text-brand-gold'
-                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-400 hover:text-white'
+                ? 'bg-brand-purple/30 border-brand-gold text-brand-gold'
+                : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-400 hover:text-white'
                 }`}
               title="Repeat Entire Playlist Continuously"
             >
@@ -1295,7 +1318,21 @@ export const DJChanceMixStudio: React.FC = () => {
         </div>
       </section>
 
-      {/* 4. Pro Dual-Deck DJ Mixing Console */}
+      {/* Interactive DJ Scratch Trainer (Optional Guided Lessons + Live Timing Feedback) */}
+      {showScratchTrainer && (
+        <ScratchTrainerPanel
+          activeDeck={snapshot.activeDeck}
+          bpm={activeDeck.effectiveBpm || activeDeck.analysis?.bpm || 100}
+          hasLoadedTrack={Boolean(activeDeck.track)}
+          onDemoTechnique={(deckId: DeckId, tech: ScratchTechniqueId) => {
+            const res = engineRef.current.triggerScratchTechnique(deckId, tech);
+            notify(res.message);
+          }}
+          onClose={() => setShowScratchTrainer(false)}
+        />
+      )}
+
+      {/* 4. Pro Dual-Deck Touchscreen DJ Turntables & Mixing Console */}
       {showConsole && (
         <DualDeckConsole
           snapshot={snapshot}
@@ -1310,6 +1347,41 @@ export const DJChanceMixStudio: React.FC = () => {
           onCrossfaderChange={(pos: number) => engineRef.current.setCrossfader(pos)}
           onDjFilterChange={(amt: number) => engineRef.current.setDjFilter(amt)}
           onTriggerMixNow={() => void engineRef.current.triggerTransitionNow()}
+          onPlatterTouchStart={(deckId: DeckId) => engineRef.current.beginPlatterTouch(deckId)}
+          onPlatterTouchMove={(deckId: DeckId, dAngle: number, vel: number) =>
+            engineRef.current.movePlatterScratch(deckId, dAngle, vel)
+          }
+          onPlatterTouchEnd={(deckId: DeckId, relVel: number) =>
+            engineRef.current.endPlatterTouch(deckId, relVel)
+          }
+          onDeckFaderGate={(deckId: DeckId, open: boolean) =>
+            engineRef.current.setDeckFaderGate(deckId, open)
+          }
+          onSetDeckCue={(deckId: DeckId) => {
+            engineRef.current.setDeckCuePoint(deckId);
+            notify(`Cue point saved on Deck ${deckId}.`);
+          }}
+          onNeedleDrop={(deckId: DeckId) => {
+            const res = engineRef.current.triggerScratchTechnique(deckId, 'needle-drop');
+            notify(res.message);
+          }}
+          onTriggerTechnique={(deckId: DeckId, tech: ScratchTechniqueId) => {
+            const res = engineRef.current.triggerScratchTechnique(deckId, tech);
+            notify(res.message);
+          }}
+          onScratchSkillMode={(mode: ScratchSkillMode) => {
+            engineRef.current.setScratchSkillMode(mode);
+            notify(`Scratch Mode: ${SCRATCH_MODE_PRESETS[mode].label} — ${SCRATCH_MODE_PRESETS[mode].tagline}`);
+          }}
+          onUpdateScratchSettings={(partial: Partial<ScratchSettings>) =>
+            engineRef.current.updateScratchSettings(partial)
+          }
+          onResumeAutoMixFromScratch={() => {
+            engineRef.current.resumeAutoMixFromScratch();
+            notify('AutoMix resumed — DJChanceMix will automatically blend upcoming tracks.');
+          }}
+          onToggleScratchTrainer={() => setShowScratchTrainer((v) => !v)}
+          showScratchTrainer={showScratchTrainer}
         />
       )}
 

@@ -1,28 +1,40 @@
 /**
- * DJChanceMix — Real-Time Dual-Deck Web Audio Mixing Engine (Pro Edition)
+ * DJChanceMix — Real-Time Dual-Deck Web Audio Mixing & Touchscreen Scratch Engine (Pro Edition)
  *
  * Independent Deck A & Deck B playback channels with:
  * - Web Audio API signal graph:
- *   MediaElementSource -> LUFS Normalize Gain -> Bass-Swap LowShelf EQ -> Trim Gain -> Crossfade Gain
- *   -> Master Bus -> DJ Color Sweep Filter (LPF/HPF) -> Brickwall True-Peak Limiter (-1.0 dBTP) -> Analyser -> Output
- * - Pitch-preserving time stretching (`preservesPitch = true`) with configurable ±% tempo sync & smooth tempo restoration
- * - Equal-power, Linear, Adaptive S-Curve, and Volume-Aware crossfade curves
- * - Low-end bass EQ swap during beat-matched transitions
- * - Strict anti-duplicate guard on automatic deck loading (never auto-loads the same song onto both decks; only manual load allows it)
- * - Continuous full-playlist auto-mixing with fallback transition planning so songs ALWAYS mix seamlessly from Track 1 to Track N
- * - Manual independent Deck A / Deck B track loading, Play/Pause, Cue, BPM Sync, and DJ Filter Sweep
+ *   [MediaElementSource | AudioWorklet ScratchNode] -> LUFS Normalize Gain -> Bass-Swap LowShelf EQ
+ *   -> Trim Gain -> Crossfade Gain -> Master Bus -> DJ Color Sweep Filter (LPF/HPF)
+ *   -> Brickwall True-Peak Limiter (-1.0 dBTP) -> Analyser -> Output
+ * - Real-time bidirectional Touchscreen DJ Scratching (forward & reverse PCM AudioWorklet with
+ *   4-point Hermite cubic interpolation, click-free de-click envelopes, and sample-accurate fader gate)
+ * - Authentic 33⅓ RPM Vinyl Physics (slipmat inertia, motor torque recovery, Vinyl Brake, Vinyl Stop,
+ *   Short/Long Backspin, Reverse Playback, Needle Drop, and all 12 DJ scratch techniques)
+ * - Bulletproof Continuous Full-Playlist Auto-Mixing:
+ *   * Dual-deck autoplay unlocking inside the first user gesture (eliminates iOS/Android Deck B lock!)
+ *   * Dual timer + native `timeupdate` trigger monitoring (survives mobile/background timer throttling)
+ *   * Automatic error skip + unlocked-deck hot-swap fallback (playback NEVER stops after 1 song!)
+ * - Strict anti-duplicate guard on automatic deck loading (never auto-loads the same song onto both decks)
+ * - Manual scratching overrides AutoMix on the manipulated deck while the other deck keeps playing,
+ *   and signals AI Radio DJ not to interrupt active live performances
  * - Mobile-thermal safe (zero idle animation loops when paused/hidden)
  */
 
 import {
   CrossfadeCurve,
   DeckId,
+  DeckScratchSnapshot,
   DeckSnapshot,
   DEFAULT_MIX_CONFIGURATION,
+  DEFAULT_SCRATCH_SETTINGS,
   DJTrackSource,
   MixConfiguration,
   MixerEngineSnapshot,
   MixMode,
+  SCRATCH_MODE_PRESETS,
+  ScratchSettings,
+  ScratchSkillMode,
+  ScratchTechniqueId,
   TrackAudioAnalysis,
   TransitionPhase,
   TransitionPlan,
@@ -31,11 +43,51 @@ import { hashAudioReference, resolveAuthorizedPlayableUrl } from './audioSourceP
 import { buildFallbackAnalysis, TrackAnalyzerService } from './analyzerService';
 import { planTransition } from './transitionIntelligence';
 import { reportClientAiMetric } from '@/lib/telemetry/wyresClient';
+import {
+  angularVelocityToPlaybackRate,
+  classifyScratchDirection,
+  createInitialVinylPhysicsState,
+  evaluateScratchTechniqueFrame,
+  stepVinylPhysics,
+  VINYL_NOMINAL_RAD_PER_SEC,
+  VinylPhysicsState,
+} from './scratch/vinylPhysics';
+import {
+  DeckScratchProcessorNode,
+  decodeTrackAudioBuffer,
+  getCachedDeckAudioBuffer,
+  ScratchEngineKind,
+} from './scratch/scratchAudioEngine';
+
+/** Minimal valid 44-byte silent WAV data URI used solely to unlock standby HTMLAudioElements on iOS/Android. */
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+export interface LiveScratchTelemetry {
+  deckId: DeckId;
+  angleRad: number;
+  velocity: number;
+  direction: 'forward' | 'backward' | 'stopped';
+  positionSec: number;
+  durationSec: number;
+  isTouching: boolean;
+  isScratchActive: boolean;
+  faderGateOpen: boolean;
+  activeTechnique: ScratchTechniqueId | null;
+  timestampMs: number;
+}
+
+interface ActiveTechniqueState {
+  id: ScratchTechniqueId;
+  startedAtMs: number;
+  wasPlayingBefore: boolean;
+}
 
 interface DeckChannel {
   id: DeckId;
   audio: HTMLAudioElement;
   sourceNode: MediaElementAudioSourceNode | null;
+  scratchNode: DeckScratchProcessorNode | null;
   normGainNode: GainNode | null;
   bassEqNode: BiquadFilterNode | null;
   xfadeGainNode: GainNode | null;
@@ -48,6 +100,17 @@ interface DeckChannel {
   bassEqDb: number;
   error: string | null;
   loadedSrc: string;
+  autoplayUnlocked: boolean;
+  // Real-time Vinyl & Scratch State
+  physics: VinylPhysicsState;
+  scratchActive: boolean;
+  scratchPosSec: number;
+  wasPlayingBeforeScratch: boolean;
+  faderGateOpen: boolean;
+  cuePointSec: number;
+  bufferReady: boolean;
+  activeTechnique: ActiveTechniqueState | null;
+  lastTouchMoveMs: number;
 }
 
 function dbToLinear(db: number): number {
@@ -116,14 +179,17 @@ export class DualDeckMixerEngine {
   private analyserTimeData: Uint8Array<ArrayBuffer> | null = null;
   private analyserFreqData: Uint8Array<ArrayBuffer> | null = null;
   private webAudioActive = false;
+  private scratchEngineKind: ScratchEngineKind = 'html-fallback';
 
   private decks: Record<DeckId, DeckChannel>;
   private activeDeckId: DeckId = 'A';
   private config: MixConfiguration = { ...DEFAULT_MIX_CONFIGURATION };
+  private scratchSettings: ScratchSettings = { ...DEFAULT_SCRATCH_SETTINGS };
   private masterVolume = 0.9;
   private isMuted = false;
   private crossfaderPosition = 0; // 0 = full Deck A, 1 = full Deck B
   private manualCrossfaderOverride = false;
+  private manualScratchOverride = false;
   private djFilterAmount = 0; // -1 = low-pass, 0 = bypass, +1 = high-pass
 
   private transitionPhase: TransitionPhase = 'idle';
@@ -132,11 +198,17 @@ export class DualDeckMixerEngine {
   private transitionStartedAtMs = 0;
   private transitionInitialRateB = 1;
   private transitionInFlight = false;
+  private consecutiveErrorSkips = 0;
   /** BeatSync: gently glides the promoted deck from its locked tempo back to natural 1.0x after the blend */
   private tempoGlide: { deckId: DeckId; fromRate: number; startedAtMs: number; durationMs: number } | null = null;
 
   private tickInterval: ReturnType<typeof setInterval> | null = null;
+  private scratchRafId: number | null = null;
+  private lastScratchRafMs = 0;
+  private lastTickEmitMs = 0;
+
   private listeners = new Set<(snap: MixerEngineSnapshot) => void>();
+  private scratchTelemetryListeners = new Set<(telemetry: LiveScratchTelemetry) => void>();
   private onRequestNextTrack?: (currentActiveTrackId?: string) => DJTrackSource | null;
   private onTrackAdvanced?: (newActiveTrack: DJTrackSource) => void;
   private onBeforePlayExternalPause?: () => void;
@@ -154,11 +226,17 @@ export class DualDeckMixerEngine {
     if (typeof window !== 'undefined') {
       audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
+      (audio as any).playsInline = true;
       setPreservesPitch(audio, true);
       audio.addEventListener('ended', () => this.handleDeckEnded(id));
       audio.addEventListener('error', () => this.handleDeckError(id));
-      audio.addEventListener('loadedmetadata', () => {
+      audio.addEventListener('timeupdate', () => {
         if (id === this.activeDeckId) {
+          this.checkAutoTransitionTrigger();
+        }
+      });
+      audio.addEventListener('loadedmetadata', () => {
+        if (id === this.activeDeckId || id === this.getNextDeckId()) {
           this.recomputeTransitionPlan();
           this.emit();
         }
@@ -169,6 +247,7 @@ export class DualDeckMixerEngine {
       id,
       audio,
       sourceNode: null,
+      scratchNode: null,
       normGainNode: null,
       bassEqNode: null,
       xfadeGainNode: null,
@@ -181,11 +260,86 @@ export class DualDeckMixerEngine {
       bassEqDb: 0,
       error: null,
       loadedSrc: '',
+      autoplayUnlocked: false,
+      physics: createInitialVinylPhysicsState(),
+      scratchActive: false,
+      scratchPosSec: 0,
+      wasPlayingBeforeScratch: false,
+      faderGateOpen: true,
+      cuePointSec: 0,
+      bufferReady: false,
+      activeTechnique: null,
+      lastTouchMoveMs: 0,
     };
   }
 
   /**
-   * Initializes Web Audio DSP graph inside a user gesture (required by iOS Safari & Chrome).
+   * Unlocks BOTH Deck A and Deck B HTMLAudioElements + AudioContext inside a user tap/click
+   * so iOS Safari, Android Chrome, and Desktop browsers never block automated Track 2..N transitions!
+   */
+  public unlockDecksInUserGesture() {
+    if (typeof window === 'undefined') return;
+    this.ensureWebAudioGraph();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+
+    for (const id of ['A', 'B'] as DeckId[]) {
+      const ch = this.decks[id];
+      if (ch.autoplayUnlocked) continue;
+      if (!ch.audio.paused) {
+        ch.autoplayUnlocked = true;
+        continue;
+      }
+
+      const hadRealSrc = Boolean(ch.loadedSrc);
+      const prevMuted = ch.audio.muted;
+      try {
+        if (!hadRealSrc && !ch.audio.src) {
+          ch.audio.src = SILENT_WAV_DATA_URI;
+        }
+        ch.audio.muted = true;
+        const p = ch.audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            // Only pause if this deck wasn't just explicitly started for real playback
+            if (ch.status !== 'playing' && ch.status !== 'transitioning') {
+              ch.audio.pause();
+              try {
+                ch.audio.currentTime = 0;
+              } catch {}
+            }
+            ch.audio.muted = prevMuted;
+            ch.autoplayUnlocked = true;
+          }).catch(() => {
+            ch.audio.muted = prevMuted;
+          });
+        } else {
+          ch.audio.muted = prevMuted;
+        }
+      } catch {
+        ch.audio.muted = prevMuted;
+      }
+    }
+  }
+
+  /**
+   * Signals the platform (including AI Radio DJ) whether manual DJ scratching is active.
+   */
+  private setManualScratchOverrideState(active: boolean) {
+    this.manualScratchOverride = active;
+    if (typeof window !== 'undefined') {
+      (window as any).__CHANCETEK_DJ_MANUAL_ACTIVE = active;
+      try {
+        window.dispatchEvent(
+          new CustomEvent('chancetek:dj-manual-mode', { detail: { active } })
+        );
+      } catch {}
+    }
+  }
+
+  /**
+   * Initializes Web Audio DSP graph & AudioWorklet scratch processors inside a user gesture.
    */
   private ensureWebAudioGraph(): boolean {
     if (typeof window === 'undefined') return false;
@@ -199,7 +353,7 @@ export class DualDeckMixerEngine {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return false;
-      this.audioCtx = new AudioCtx();
+      this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
 
       this.masterGainNode = this.audioCtx.createGain();
       this.masterGainNode.gain.value = this.isMuted ? 0 : this.masterVolume;
@@ -247,6 +401,27 @@ export class DualDeckMixerEngine {
         ch.bassEqNode.connect(ch.trimGainNode);
         ch.trimGainNode.connect(ch.xfadeGainNode);
         ch.xfadeGainNode.connect(this.masterGainNode);
+
+        // Attach real-time bidirectional AudioWorklet Scratch node directly into the same deck channel strip!
+        const scratchNode = new DeckScratchProcessorNode(
+          id,
+          this.audioCtx,
+          ch.normGainNode,
+          (posSec, rate) => {
+            ch.scratchPosSec = posSec;
+            if (!ch.physics.isTouching && ch.scratchActive) {
+              ch.physics.velocity = rate;
+            }
+          }
+        );
+        ch.scratchNode = scratchNode;
+        void scratchNode.initialize().then((kind) => {
+          this.scratchEngineKind = kind;
+          if (ch.track) {
+            void this.prepareDeckScratchBuffer(id, ch.track);
+          }
+          this.emit();
+        });
       }
 
       this.webAudioActive = true;
@@ -260,6 +435,36 @@ export class DualDeckMixerEngine {
       this.webAudioActive = false;
       return false;
     }
+  }
+
+  /**
+   * Decodes and transfers stereo PCM audio for a loaded track directly into the deck's AudioWorklet
+   * so touching the vinyl platter manipulates REAL forward & reverse audio with ultra-low latency.
+   */
+  private async prepareDeckScratchBuffer(deckId: DeckId, track: DJTrackSource): Promise<void> {
+    if (!this.audioCtx) return;
+    const ch = this.decks[deckId];
+    if (!ch.scratchNode) return;
+
+    if (ch.scratchNode.hasBufferFor(track.id)) {
+      ch.bufferReady = true;
+      return;
+    }
+
+    const cached = getCachedDeckAudioBuffer(track.id);
+    if (cached) {
+      if (ch.track?.id !== track.id) return;
+      ch.scratchNode.loadAudioBuffer(track.id, cached);
+      ch.bufferReady = true;
+      this.emit();
+      return;
+    }
+
+    const decoded = await decodeTrackAudioBuffer(this.audioCtx, track);
+    if (!decoded || ch.track?.id !== track.id) return;
+    ch.scratchNode.loadAudioBuffer(track.id, decoded);
+    ch.bufferReady = true;
+    this.emit();
   }
 
   public setCallbacks(cbs: {
@@ -277,6 +482,598 @@ export class DualDeckMixerEngine {
     listener(this.getSnapshot());
     return () => this.listeners.delete(listener);
   }
+
+  /**
+   * High-frequency (~60fps) platter telemetry stream for VinylTurntable DOM animation & Scratch Trainer.
+   * Does not trigger full React state updates on every animation frame.
+   */
+  public subscribeScratchTelemetry(listener: (t: LiveScratchTelemetry) => void): () => void {
+    this.scratchTelemetryListeners.add(listener);
+    return () => this.scratchTelemetryListeners.delete(listener);
+  }
+
+  private emitScratchTelemetry(ch: DeckChannel) {
+    if (this.scratchTelemetryListeners.size === 0) return;
+    const dur =
+      Number.isFinite(ch.audio.duration) && ch.audio.duration > 0
+        ? ch.audio.duration
+        : ch.scratchNode?.getDurationSec() || ch.analysis?.duration || ch.track?.duration || 0;
+    const pos = ch.scratchActive
+      ? ch.scratchPosSec
+      : Number.isFinite(ch.audio.currentTime)
+        ? ch.audio.currentTime
+        : 0;
+    const vel = ch.scratchActive
+      ? ch.physics.velocity
+      : !ch.audio.paused
+        ? ch.audio.playbackRate || 1
+        : 0;
+
+    const payload: LiveScratchTelemetry = {
+      deckId: ch.id,
+      angleRad: ch.physics.angleRad,
+      velocity: vel,
+      direction: classifyScratchDirection(vel),
+      positionSec: pos,
+      durationSec: dur,
+      isTouching: ch.physics.isTouching,
+      isScratchActive: ch.scratchActive,
+      faderGateOpen: ch.faderGateOpen,
+      activeTechnique: ch.activeTechnique?.id || (ch.physics.reversePlayback ? 'reverse' : null),
+      timestampMs: Date.now(),
+    };
+    this.scratchTelemetryListeners.forEach((fn) => fn(payload));
+  }
+
+  // ── Scratch Configuration & Real-Time Platter Controls ────────────────
+
+  public updateScratchSettings(partial: Partial<ScratchSettings>) {
+    this.scratchSettings = { ...this.scratchSettings, ...partial };
+    this.emit();
+  }
+
+  public setScratchSkillMode(skillMode: ScratchSkillMode) {
+    this.scratchSettings = { ...SCRATCH_MODE_PRESETS[skillMode].settings };
+    this.emit();
+  }
+
+  public getScratchSettings(): ScratchSettings {
+    return { ...this.scratchSettings };
+  }
+
+  public resumeAutoMixFromScratch() {
+    for (const id of ['A', 'B'] as DeckId[]) {
+      const ch = this.decks[id];
+      ch.physics.reversePlayback = false;
+      ch.physics.braking = null;
+      ch.physics.backspin = null;
+      ch.activeTechnique = null;
+      ch.faderGateOpen = true;
+      if (ch.scratchActive && !ch.physics.isTouching) {
+        this.handOffScratchToNormalPlayback(ch, ch.wasPlayingBeforeScratch);
+      }
+    }
+    this.manualCrossfaderOverride = false;
+    this.setManualScratchOverrideState(false);
+    this.recomputeTransitionPlan();
+    this.emit();
+  }
+
+  /**
+   * Ensures a deck is audible when scratched (if the other deck is stopped or crossfader was all the way away).
+   */
+  private ensureDeckAudibleForScratch(ch: DeckChannel) {
+    const other = this.decks[ch.id === 'A' ? 'B' : 'A'];
+    const otherPlaying = !other.audio.paused || other.scratchActive;
+    if (!otherPlaying) {
+      this.activeDeckId = ch.id;
+      this.crossfaderPosition = ch.id === 'A' ? 0 : 1;
+      this.applyDeckGainAndEq(ch, 1, 0);
+      this.applyDeckGainAndEq(other, 0, 0);
+    } else if (ch.gainApplied < 0.08) {
+      // Blend center so both live beat (other deck) and scratched deck are immediately audible!
+      this.crossfaderPosition = 0.5;
+      this.manualCrossfaderOverride = true;
+      const { outGain: gA, inGain: gB } = computeCrossfadeGains(0.5, this.config.crossfadeCurve);
+      this.applyDeckGainAndEq(this.decks.A, gA, this.decks.A.bassEqDb);
+      this.applyDeckGainAndEq(this.decks.B, gB, this.decks.B.bassEqDb);
+    }
+    this.applyNormalizationToDeck(ch);
+  }
+
+  /**
+   * Hands a deck smoothly from normal HTMLAudioElement playback into the real-time AudioWorklet Scratch Engine.
+   */
+  private engageScratchAudio(ch: DeckChannel, initialRate = 0, initialGate = 1.0): boolean {
+    if (!ch.track) return false;
+    this.unlockDecksInUserGesture();
+    this.onBeforePlayExternalPause?.();
+
+    const curPos = ch.scratchActive
+      ? ch.scratchPosSec
+      : Number.isFinite(ch.audio.currentTime)
+        ? ch.audio.currentTime
+        : 0;
+
+    if (!ch.scratchActive) {
+      ch.wasPlayingBeforeScratch = !ch.audio.paused;
+      ch.scratchPosSec = curPos;
+    }
+
+    // Temporarily override AutoMix while user manually manipulates this deck!
+    this.setManualScratchOverrideState(true);
+    if (this.transitionPhase === 'mixing') {
+      // Yield control immediately to the human DJ's hands
+      this.transitionPhase = 'idle';
+      this.transitionInFlight = false;
+      this.transitionProgress = 0;
+    }
+
+    this.ensureDeckAudibleForScratch(ch);
+
+    if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+      if (!ch.audio.paused) {
+        ch.audio.pause();
+      }
+      ch.scratchActive = true;
+      ch.scratchNode.engage(curPos, initialRate, initialGate);
+      ch.status = 'playing';
+      this.startScratchLoop();
+      this.startSchedulerLoop();
+      return true;
+    }
+
+    // Buffer still decoding or CORS-opaque: trigger background decode & use HTML scrub fallback
+    if (this.audioCtx && ch.track) {
+      void this.prepareDeckScratchBuffer(ch.id, ch.track);
+    }
+    ch.scratchActive = true;
+    this.startScratchLoop();
+    return false;
+  }
+
+  /**
+   * Smoothly hands off a deck from AudioWorklet scratch playback back to normal HTMLAudioElement playback
+   * at the exact millisecond position where the vinyl settled.
+   */
+  private handOffScratchToNormalPlayback(ch: DeckChannel, resumePlaying: boolean) {
+    if (!ch.scratchActive) return;
+    const finalPos = ch.scratchNode ? ch.scratchNode.disengage() : ch.scratchPosSec;
+    ch.scratchActive = false;
+    ch.activeTechnique = null;
+    ch.faderGateOpen = true;
+    ch.physics.braking = null;
+    ch.physics.backspin = null;
+    ch.physics.velocity = resumePlaying ? ch.audio.playbackRate || 1 : 0;
+
+    const dur = Number.isFinite(ch.audio.duration) && ch.audio.duration > 0 ? ch.audio.duration : 0;
+    const safePos = dur > 0 ? Math.max(0, Math.min(dur - 0.15, finalPos)) : Math.max(0, finalPos);
+    ch.scratchPosSec = safePos;
+
+    try {
+      ch.audio.currentTime = safePos;
+    } catch {}
+
+    if (resumePlaying && ch.track) {
+      ch.status = 'playing';
+      void ch.audio.play().catch(() => {});
+      this.startSchedulerLoop();
+    } else if (ch.track) {
+      ch.audio.pause();
+      ch.status = 'paused';
+    }
+
+    // If neither deck is being touched / reversed / actively scratched, release manual AutoMix lock
+    const anyManual =
+      this.decks.A.scratchActive ||
+      this.decks.B.scratchActive ||
+      this.decks.A.physics.isTouching ||
+      this.decks.B.physics.isTouching ||
+      this.decks.A.physics.reversePlayback ||
+      this.decks.B.physics.reversePlayback;
+    if (!anyManual) {
+      this.setManualScratchOverrideState(false);
+    }
+
+    this.emitScratchTelemetry(ch);
+    this.emit();
+  }
+
+  /**
+   * Called on `pointerdown` when a finger touches Deck A or Deck B's vinyl platter.
+   */
+  public beginPlatterTouch(deckId: DeckId) {
+    const ch = this.decks[deckId];
+    if (!ch.track) return;
+
+    ch.physics.isTouching = true;
+    ch.physics.braking = null;
+    ch.physics.backspin = null;
+    ch.activeTechnique = null;
+    ch.physics.velocity = 0;
+    ch.lastTouchMoveMs = performance.now();
+
+    const workletEngaged = this.engageScratchAudio(ch, 0, ch.faderGateOpen ? 1.0 : 0.0);
+    if (!workletEngaged && !ch.audio.paused) {
+      ch.audio.pause();
+    }
+
+    this.emitScratchTelemetry(ch);
+    this.emit();
+  }
+
+  /**
+   * Called on `pointermove` as the user's finger rotates the vinyl platter.
+   * Positive `deltaAngleRad` = clockwise (forward audio); negative = counterclockwise (reverse audio).
+   */
+  public movePlatterScratch(
+    deckId: DeckId,
+    deltaAngleRad: number,
+    angularVelRadPerSec: number
+  ) {
+    const ch = this.decks[deckId];
+    if (!ch.track || !ch.physics.isTouching) return;
+
+    ch.lastTouchMoveMs = performance.now();
+    ch.physics.angleRad += deltaAngleRad;
+
+    const rate = angularVelocityToPlaybackRate(
+      angularVelRadPerSec,
+      this.scratchSettings.sensitivity
+    );
+    ch.physics.velocity = rate;
+
+    if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+      if (!ch.scratchActive) {
+        this.engageScratchAudio(ch, rate, ch.faderGateOpen ? 1.0 : 0.0);
+      } else {
+        ch.scratchNode.updateControl({
+          rate,
+          gate: ch.faderGateOpen ? 1.0 : 0.0,
+        });
+      }
+    } else {
+      // Documented HTMLAudioElement fallback if PCM buffer is CORS-blocked
+      const dur = Number.isFinite(ch.audio.duration) ? ch.audio.duration : ch.track.duration || 180;
+      const dtAudio = (deltaAngleRad / VINYL_NOMINAL_RAD_PER_SEC) * this.scratchSettings.sensitivity;
+      const nextPos = Math.max(0, Math.min(Math.max(0, dur - 0.1), ch.scratchPosSec + dtAudio));
+      ch.scratchPosSec = nextPos;
+      try {
+        ch.audio.currentTime = nextPos;
+      } catch {}
+    }
+
+    this.emitScratchTelemetry(ch);
+  }
+
+  /**
+   * Called on `pointerup` / `pointercancel` when the user lifts their finger off the platter.
+   * Applies realistic vinyl inertia, momentum coasting (including manual backspin whips!), or vinyl stop.
+   */
+  public endPlatterTouch(deckId: DeckId, releaseAngularVelRadPerSec = 0) {
+    const ch = this.decks[deckId];
+    if (!ch.track) return;
+
+    ch.physics.isTouching = false;
+    const flickRate = angularVelocityToPlaybackRate(
+      releaseAngularVelRadPerSec,
+      this.scratchSettings.sensitivity
+    );
+
+    // Detect fast manual counterclockwise flick -> authentic manual Backspin momentum!
+    if (flickRate < -3.2) {
+      ch.physics.velocity = Math.max(-9.0, flickRate);
+      ch.physics.backspin = {
+        active: true,
+        remainingSec: Math.min(1.6, 0.45 + Math.abs(flickRate) * 0.11),
+        decayRate: 1.8 + (1 - this.scratchSettings.inertia) * 1.6,
+      };
+    } else if (Math.abs(flickRate) > 0.25) {
+      ch.physics.velocity = flickRate;
+    }
+
+    if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+      ch.scratchNode.updateControl({
+        rate: ch.physics.velocity,
+        gate: 1.0,
+      });
+      ch.faderGateOpen = true;
+      this.startScratchLoop();
+    } else {
+      // HTML fallback resumes immediately at scrubbed position
+      this.handOffScratchToNormalPlayback(
+        ch,
+        this.scratchSettings.releaseBehavior !== 'vinyl-stop' && ch.wasPlayingBeforeScratch
+      );
+    }
+
+    this.emitScratchTelemetry(ch);
+    this.emit();
+  }
+
+  /**
+   * Razor-sharp DJ Fader Gate toggle (for manual Transform, Chirp, and Flare fader cutting).
+   */
+  public setDeckFaderGate(deckId: DeckId, open: boolean) {
+    const ch = this.decks[deckId];
+    ch.faderGateOpen = open;
+    if (ch.scratchActive && ch.scratchNode) {
+      ch.scratchNode.updateControl({ gate: open ? 1.0 : 0.0 });
+    } else if (this.webAudioActive && ch.xfadeGainNode && this.audioCtx) {
+      const target = open ? ch.gainApplied : 0;
+      ch.xfadeGainNode.gain.setTargetAtTime(target, this.audioCtx.currentTime, 0.004);
+    }
+    this.emitScratchTelemetry(ch);
+  }
+
+  /**
+   * Sets or jumps (Needle Drop) to a Deck Cue marker.
+   */
+  public setDeckCuePoint(deckId: DeckId, sec?: number) {
+    const ch = this.decks[deckId];
+    if (!ch.track) return;
+    const pos =
+      typeof sec === 'number'
+        ? sec
+        : ch.scratchActive
+          ? ch.scratchPosSec
+          : Number.isFinite(ch.audio.currentTime)
+            ? ch.audio.currentTime
+            : 0;
+    ch.cuePointSec = Math.max(0, Math.round(pos * 100) / 100);
+    this.emit();
+  }
+
+  public needleDropDeck(deckId: DeckId, targetSec?: number) {
+    const ch = this.decks[deckId];
+    if (!ch.track) return;
+    const dest = typeof targetSec === 'number' ? targetSec : ch.cuePointSec;
+    const dur = Number.isFinite(ch.audio.duration) && ch.audio.duration > 0 ? ch.audio.duration : ch.track.duration || 180;
+    const clamped = Math.max(0, Math.min(Math.max(0, dur - 0.1), dest));
+
+    if (ch.scratchActive && ch.scratchNode) {
+      ch.scratchPosSec = clamped;
+      ch.scratchNode.updateControl({ positionSec: clamped });
+    } else {
+      try {
+        ch.audio.currentTime = clamped;
+      } catch {}
+      ch.scratchPosSec = clamped;
+    }
+    // Visual platter snaps slightly to reflect physical tonearm drop
+    ch.physics.angleRad = clamped * VINYL_NOMINAL_RAD_PER_SEC;
+    this.emitScratchTelemetry(ch);
+    this.emit();
+  }
+
+  /**
+   * Executes ANY of the 12 real-audio DJ Scratch Techniques on Deck A or Deck B!
+   * Uses genuine forward/reverse PCM audio manipulation inside the AudioWorklet (zero prerecorded scratch SFX).
+   */
+  public triggerScratchTechnique(deckId: DeckId, technique: ScratchTechniqueId): {
+    ok: boolean;
+    message: string;
+  } {
+    const ch = this.decks[deckId];
+    if (!ch.track) {
+      return { ok: false, message: `Load a track onto Deck ${deckId} first to scratch.` };
+    }
+
+    this.unlockDecksInUserGesture();
+
+    // Instant Needle Drop to Cue
+    if (technique === 'needle-drop') {
+      this.needleDropDeck(deckId, ch.cuePointSec);
+      return { ok: true, message: `Needle Drop on Deck ${deckId} → ${ch.cuePointSec.toFixed(1)}s` };
+    }
+
+    // Instant Vinyl Stop
+    if (technique === 'vinyl-stop') {
+      ch.physics.reversePlayback = false;
+      ch.physics.braking = null;
+      ch.physics.backspin = null;
+      ch.activeTechnique = null;
+      ch.physics.velocity = 0;
+      if (ch.scratchActive) {
+        this.handOffScratchToNormalPlayback(ch, false);
+      } else {
+        ch.audio.pause();
+        ch.status = 'paused';
+        this.emit();
+      }
+      this.emitScratchTelemetry(ch);
+      return { ok: true, message: `Vinyl Stop locked on Deck ${deckId}.` };
+    }
+
+    // Continuous Real-Time Reverse Playback toggle (-1.0x backward audio!)
+    if (technique === 'reverse') {
+      const nextRev = !ch.physics.reversePlayback;
+      ch.physics.reversePlayback = nextRev;
+      ch.physics.braking = null;
+      ch.physics.backspin = null;
+      ch.activeTechnique = null;
+
+      if (nextRev) {
+        const workletOk = this.engageScratchAudio(ch, -1.0, 1.0);
+        ch.physics.velocity = -1.0;
+        this.emit();
+        return {
+          ok: true,
+          message: workletOk
+            ? `Deck ${deckId} Reverse Playback ON (-1.0x real backward audio).`
+            : `Deck ${deckId} Reverse Playback queued (decoding audio buffer...).`,
+        };
+      } else {
+        this.handOffScratchToNormalPlayback(ch, true);
+        return { ok: true, message: `Deck ${deckId} restored to Forward Playback.` };
+      }
+    }
+
+    // Smooth Power-Down Vinyl Brake (1.0x -> 0.0x over configured brakeTimeMs)
+    if (technique === 'vinyl-brake') {
+      const startVel = ch.scratchActive ? ch.physics.velocity || 1.0 : ch.audio.playbackRate || 1.0;
+      ch.physics.reversePlayback = false;
+      ch.physics.backspin = null;
+      ch.activeTechnique = null;
+      this.engageScratchAudio(ch, startVel, 1.0);
+      ch.wasPlayingBeforeScratch = false;
+      ch.physics.velocity = startVel;
+      ch.physics.braking = {
+        active: true,
+        startVelocity: startVel,
+        elapsedMs: 0,
+        durationMs: this.scratchSettings.brakeTimeMs,
+      };
+      this.startScratchLoop();
+      this.emit();
+      return {
+        ok: true,
+        message: `Vinyl Brake engaged on Deck ${deckId} (${this.scratchSettings.brakeTimeMs}ms power-down).`,
+      };
+    }
+
+    // All expressive bidirectional scratch techniques (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Short/Long Backspin)
+    const wasPlaying = !ch.audio.paused || ch.scratchActive;
+    ch.physics.braking = null;
+    ch.physics.backspin = null;
+    ch.physics.reversePlayback = false;
+
+    const workletOk = this.engageScratchAudio(ch, 0, 1.0);
+    ch.wasPlayingBeforeScratch = wasPlaying;
+    ch.activeTechnique = {
+      id: technique,
+      startedAtMs: performance.now(),
+      wasPlayingBefore: wasPlaying,
+    };
+    this.startScratchLoop();
+    this.emit();
+
+    return {
+      ok: true,
+      message: workletOk
+        ? `Deck ${deckId}: ${technique.replace(/-/g, ' ')} live!`
+        : `Deck ${deckId}: decoding audio for full AudioWorklet ${technique.replace(/-/g, ' ')}...`,
+    };
+  }
+
+  /**
+   * 60fps requestAnimationFrame loop driving platter visuals, real vinyl physics, and active techniques.
+   * Mobile-thermal safe: automatically stops the moment no deck is spinning/scratching or when tab is hidden.
+   */
+  private startScratchLoop() {
+    if (typeof window === 'undefined' || this.scratchRafId !== null) return;
+    this.lastScratchRafMs = performance.now();
+    const step = (now: number) => {
+      const dtSec = Math.max(0.004, Math.min(0.05, (now - this.lastScratchRafMs) / 1000));
+      this.lastScratchRafMs = now;
+
+      let keepRunning = false;
+
+      for (const id of ['A', 'B'] as DeckId[]) {
+        const ch = this.decks[id];
+        if (!ch.track) continue;
+
+        // 1. Active choreographed real-audio technique (Baby, Chirp, Transform, Flare, Backspin, etc.)
+        if (ch.activeTechnique) {
+          const elapsedSec = (now - ch.activeTechnique.startedAtMs) / 1000;
+          const frame = evaluateScratchTechniqueFrame(
+            ch.activeTechnique.id,
+            elapsedSec,
+            this.scratchSettings.scratchSpeed
+          );
+
+          if (frame.done) {
+            const resumePlay = ch.activeTechnique.wasPlayingBefore;
+            ch.activeTechnique = null;
+            ch.faderGateOpen = true;
+            if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+              ch.scratchNode.updateControl({ rate: resumePlay ? 1.0 : 0, gate: 1.0 });
+            }
+            this.handOffScratchToNormalPlayback(ch, resumePlay);
+          } else {
+            keepRunning = true;
+            ch.physics.velocity = frame.velocity;
+            ch.faderGateOpen = frame.faderGate > 0.5;
+            ch.physics.angleRad += frame.velocity * VINYL_NOMINAL_RAD_PER_SEC * dtSec;
+            if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+              ch.scratchNode.updateControl({ rate: frame.velocity, gate: frame.faderGate });
+            }
+            this.emitScratchTelemetry(ch);
+          }
+          continue;
+        }
+
+        // 2. Finger actively held on platter — damp velocity to 0 if finger holds still for >45ms
+        if (ch.physics.isTouching) {
+          keepRunning = true;
+          if (now - ch.lastTouchMoveMs > 45 && Math.abs(ch.physics.velocity) > 0.005) {
+            ch.physics.velocity *= Math.exp(-26 * dtSec);
+            if (Math.abs(ch.physics.velocity) < 0.02) ch.physics.velocity = 0;
+            if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+              ch.scratchNode.updateControl({
+                rate: ch.physics.velocity,
+                gate: ch.faderGateOpen ? 1.0 : 0.0,
+              });
+            }
+            this.emitScratchTelemetry(ch);
+          }
+          continue;
+        }
+
+        // 3. Active AudioWorklet Physics (Vinyl Brake, Manual Backspin, Reverse Playback, Inertia Release Coast)
+        if (ch.scratchActive) {
+          const targetRate = ch.audio.playbackRate || 1.0;
+          const phys = stepVinylPhysics(
+            ch.physics,
+            dtSec,
+            this.scratchSettings,
+            targetRate,
+            ch.wasPlayingBeforeScratch
+          );
+
+          if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+            ch.scratchNode.updateControl({ rate: phys.velocity, gate: 1.0 });
+          }
+          this.emitScratchTelemetry(ch);
+
+          if (phys.stopped) {
+            this.handOffScratchToNormalPlayback(ch, false);
+          } else if (phys.settledToNormalPlayback) {
+            this.handOffScratchToNormalPlayback(ch, true);
+          } else {
+            keepRunning = true;
+          }
+          continue;
+        }
+
+        // 4. Normal HTMLAudioElement playback — keep platter angle synced smoothly to real audio playback!
+        if (!ch.audio.paused) {
+          keepRunning = true;
+          const rate = ch.audio.playbackRate || 1.0;
+          ch.physics.velocity = rate;
+          ch.physics.angleRad += rate * VINYL_NOMINAL_RAD_PER_SEC * dtSec;
+          this.emitScratchTelemetry(ch);
+        }
+      }
+
+      if (keepRunning && !(typeof document !== 'undefined' && document.hidden)) {
+        this.scratchRafId = requestAnimationFrame(step);
+      } else {
+        this.scratchRafId = null;
+      }
+    };
+
+    this.scratchRafId = requestAnimationFrame(step);
+  }
+
+  private stopScratchLoop() {
+    if (this.scratchRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(this.scratchRafId);
+      this.scratchRafId = null;
+    }
+  }
+
+  // ── Configuration & Mix Modes ─────────────────────────────────────────
 
   public updateConfig(next: Partial<MixConfiguration>) {
     this.config = { ...this.config, ...next };
@@ -297,7 +1094,6 @@ export class DualDeckMixerEngine {
     const next = this.decks[this.getNextDeckId()];
     const mixing = this.transitionPhase === 'mixing' || this.transitionInFlight;
 
-    // Original Playback = unmodified studio master: natural tempo, no loudness gain, flat filter
     if (mode === 'original' && !mixing) {
       this.tempoGlide = null;
       active.audio.playbackRate = 1.0;
@@ -308,13 +1104,11 @@ export class DualDeckMixerEngine {
       }
     }
 
-    // Re-apply (or bypass) loudness normalization for the new mode
     this.applyNormalizationToDeck(active);
     this.applyNormalizationToDeck(next);
 
     const plan = this.recomputeTransitionPlan();
 
-    // Pre-sync / release the cued deck's tempo so the mode change is immediately visible on the decks
     if (!mixing && next.track && next.audio.paused) {
       if (mode === 'beatsync' && plan?.beatSyncEnabled) {
         setPreservesPitch(next.audio, plan.preservePitch);
@@ -364,15 +1158,10 @@ export class DualDeckMixerEngine {
         : Math.max(0, Math.min(1, ch.gainApplied * ch.volume * this.masterVolume * normScale));
       try {
         ch.audio.volume = effectiveVol;
-      } catch {
-        // ignore read-only audio.volume on iOS
-      }
+      } catch {}
     }
   }
 
-  /**
-   * Real-time DJ Color Filter Sweep (-1 = deep Low-Pass, 0 = Clean Bypass, +1 = airy High-Pass).
-   */
   public setDjFilter(amount: number) {
     const clamped = Math.max(-1, Math.min(1, Math.round(amount * 100) / 100));
     this.djFilterAmount = clamped;
@@ -388,14 +1177,12 @@ export class DualDeckMixerEngine {
       this.djFilterNode.frequency.setTargetAtTime(1000, now, 0.03);
       this.djFilterNode.Q.setTargetAtTime(0.7, now, 0.03);
     } else if (amount < 0) {
-      // Low-pass sweep: 14,000 Hz down to 220 Hz exponentially
       const depth = Math.abs(amount);
       const freq = 14000 * Math.pow(220 / 14000, depth);
       this.djFilterNode.type = 'lowpass';
       this.djFilterNode.frequency.setTargetAtTime(freq, now, 0.03);
       this.djFilterNode.Q.setTargetAtTime(1.4 + depth * 2.4, now, 0.03);
     } else {
-      // High-pass sweep: 60 Hz up to 3,800 Hz exponentially
       const depth = amount;
       const freq = 60 * Math.pow(3800 / 60, depth);
       this.djFilterNode.type = 'highpass';
@@ -404,9 +1191,8 @@ export class DualDeckMixerEngine {
     }
   }
 
-  /**
-   * Loads a track into a specific deck (active or standby) and runs async DSP analysis.
-   */
+  // ── Deck Track Loading & Continuous Playback ──────────────────────────
+
   public async loadTrackOnDeck(
     deckId: DeckId,
     track: DJTrackSource,
@@ -414,6 +1200,22 @@ export class DualDeckMixerEngine {
   ): Promise<void> {
     const ch = this.decks[deckId];
     if (this.tempoGlide?.deckId === deckId) this.tempoGlide = null;
+
+    // Release any active scratch state on this deck before loading a brand-new record
+    if (ch.scratchActive) {
+      ch.scratchNode?.disengage();
+      ch.scratchActive = false;
+    }
+    ch.activeTechnique = null;
+    ch.physics.braking = null;
+    ch.physics.backspin = null;
+    ch.physics.reversePlayback = false;
+    ch.physics.isTouching = false;
+    ch.physics.velocity = 0;
+    ch.faderGateOpen = true;
+    ch.cuePointSec = 0;
+    ch.bufferReady = Boolean(ch.scratchNode?.hasBufferFor(track.id));
+
     ch.track = track;
     ch.status = 'loading';
     ch.error = null;
@@ -434,41 +1236,55 @@ export class DualDeckMixerEngine {
       setPreservesPitch(ch.audio, !this.config.allowPitchShift);
       ch.audio.playbackRate = 1.0;
 
-      // Kick off real PCM DSP analysis in parallel (or hit IndexedDB/server cache immediately)
+      // Kick off PCM DSP analysis in parallel
       void TrackAnalyzerService.analyzeTrack(track, {
         targetLufs: this.config.targetLufs,
         silenceSensitivity: this.config.silenceSensitivity,
       }).then((analysis) => {
         if (ch.track?.id !== track.id) return;
         ch.analysis = analysis;
+        if (ch.cuePointSec === 0 && analysis.suggestedCueInSec > 0) {
+          ch.cuePointSec = Math.round(analysis.suggestedCueInSec * 100) / 100;
+        }
         this.applyNormalizationToDeck(ch);
         this.recomputeTransitionPlan();
         this.emit();
       });
 
+      // Kick off stereo PCM AudioBuffer decode for instant touchscreen scratching!
+      if (this.audioCtx) {
+        void this.prepareDeckScratchBuffer(deckId, track);
+      }
+
       ch.status = 'ready';
 
       if (options?.autoplay) {
-        this.ensureWebAudioGraph();
+        this.unlockDecksInUserGesture();
         this.onBeforePlayExternalPause?.();
 
         const other = this.decks[deckId === 'A' ? 'B' : 'A'];
         if (!options.manual) {
           other.audio.pause();
+          if (other.scratchActive) {
+            other.scratchNode?.disengage();
+            other.scratchActive = false;
+          }
           if (other.track) other.status = 'ready';
           this.activeDeckId = deckId;
           this.transitionPhase = 'idle';
           this.transitionProgress = 0;
           this.transitionInFlight = false;
           this.manualCrossfaderOverride = false;
+          this.setManualScratchOverrideState(false);
           this.crossfaderPosition = deckId === 'A' ? 0 : 1;
           this.applyDeckGainAndEq(ch, 1, 0);
           this.applyDeckGainAndEq(other, 0, 0);
         } else {
-          // Manual deck play: ensure audible gain if crossfader wasn't set to this deck
           const desiredGain =
-            deckId === 'A' ? Math.max(0.5, 1 - this.crossfaderPosition) : Math.max(0.5, this.crossfaderPosition);
-          if (other.audio.paused) {
+            deckId === 'A'
+              ? Math.max(0.5, 1 - this.crossfaderPosition)
+              : Math.max(0.5, this.crossfaderPosition);
+          if (other.audio.paused && !other.scratchActive) {
             this.activeDeckId = deckId;
             this.crossfaderPosition = deckId === 'A' ? 0 : 1;
             this.applyDeckGainAndEq(ch, 1, 0);
@@ -484,10 +1300,10 @@ export class DualDeckMixerEngine {
           typeof options.seekToSec === 'number'
             ? options.seekToSec
             : this.config.removeSilenceGaps &&
-              this.config.defaultMode !== 'original' &&
-              ch.analysis?.activeStartSec
-            ? ch.analysis.activeStartSec
-            : 0;
+                this.config.defaultMode !== 'original' &&
+                ch.analysis?.activeStartSec
+              ? ch.analysis.activeStartSec
+              : 0;
         if (startOffset > 0.1) {
           try {
             ch.audio.currentTime = startOffset;
@@ -495,8 +1311,15 @@ export class DualDeckMixerEngine {
         }
 
         await ch.audio.play();
+        ch.autoplayUnlocked = true;
         ch.status = 'playing';
+        this.consecutiveErrorSkips = 0;
         this.startSchedulerLoop();
+        this.startScratchLoop();
+
+        if (this.audioCtx) {
+          void this.prepareDeckScratchBuffer(deckId, track);
+        }
       }
 
       this.recomputeTransitionPlan();
@@ -508,43 +1331,47 @@ export class DualDeckMixerEngine {
     }
   }
 
-  /**
-   * Manually loads ANY track onto Deck A or Deck B (explicit DJ action — allowed even if same track as other deck).
-   */
   public async manualLoadTrackToDeck(
     deckId: DeckId,
     track: DJTrackSource,
     autoplay = false
   ): Promise<void> {
+    if (autoplay) this.unlockDecksInUserGesture();
     await this.loadTrackOnDeck(deckId, track, { autoplay, manual: true });
     this.recomputeTransitionPlan();
     this.emit();
   }
 
-  /**
-   * Independent manual Play/Pause toggle for Deck A or Deck B.
-   */
   public async toggleDeckPlay(deckId: DeckId): Promise<void> {
     const ch = this.decks[deckId];
     if (!ch.track) return;
-    this.ensureWebAudioGraph();
+    this.unlockDecksInUserGesture();
+
+    if (ch.scratchActive) {
+      this.handOffScratchToNormalPlayback(ch, false);
+      return;
+    }
 
     if (!ch.audio.paused) {
       ch.audio.pause();
       ch.status = 'paused';
-      if (this.decks.A.audio.paused && this.decks.B.audio.paused) {
+      if (
+        this.decks.A.audio.paused &&
+        this.decks.B.audio.paused &&
+        !this.decks.A.scratchActive &&
+        !this.decks.B.scratchActive
+      ) {
         this.stopSchedulerLoop();
       }
     } else {
       this.onBeforePlayExternalPause?.();
       const other = this.decks[deckId === 'A' ? 'B' : 'A'];
-      if (other.audio.paused) {
+      if (other.audio.paused && !other.scratchActive) {
         this.activeDeckId = deckId;
         this.crossfaderPosition = deckId === 'A' ? 0 : 1;
         this.applyDeckGainAndEq(ch, 1, 0);
         this.applyDeckGainAndEq(other, 0, 0);
       } else if (ch.gainApplied < 0.05) {
-        // Bring crossfader to center blend so user immediately hears the manually started deck
         this.crossfaderPosition = 0.5;
         this.manualCrossfaderOverride = true;
         const { outGain: gA, inGain: gB } = computeCrossfadeGains(0.5, this.config.crossfadeCurve);
@@ -553,16 +1380,17 @@ export class DualDeckMixerEngine {
       }
       this.applyNormalizationToDeck(ch);
       await ch.audio.play();
+      ch.autoplayUnlocked = true;
       ch.status = 'playing';
       this.startSchedulerLoop();
+      this.startScratchLoop();
+      if (this.audioCtx) {
+        void this.prepareDeckScratchBuffer(deckId, ch.track);
+      }
     }
     this.emit();
   }
 
-  /**
-   * 1-Click BPM Sync: locks `deckId` playback tempo to match the opposite deck's effective BPM
-   * within safe pitch-preserving bounds.
-   */
   public syncDeckBpmToOther(deckId: DeckId): { ok: boolean; rate: number; message: string } {
     const targetDeck = this.decks[deckId];
     const sourceDeck = this.decks[deckId === 'A' ? 'B' : 'A'];
@@ -592,25 +1420,19 @@ export class DualDeckMixerEngine {
     };
   }
 
-  /**
-   * Starts playing a track immediately on the active deck and preloads a DISTINCT next track on the standby deck.
-   */
   public async playTrack(track: DJTrackSource, upcomingTrack?: DJTrackSource | null): Promise<void> {
+    this.unlockDecksInUserGesture();
     const deckId = this.activeDeckId;
     await this.loadTrackOnDeck(deckId, track, { autoplay: true });
     const nextCandidate =
       upcomingTrack && upcomingTrack.id !== track.id
         ? upcomingTrack
         : this.onRequestNextTrack
-        ? this.onRequestNextTrack(track.id)
-        : null;
+          ? this.onRequestNextTrack(track.id)
+          : null;
     await this.preloadNextTrack(nextCandidate, { allowDuplicateOfActive: false });
   }
 
-  /**
-   * Preloads and analyzes the upcoming track into the standby deck.
-   * STRICT ANTI-DUPLICATE GUARD: automatic preloading NEVER loads the exact same song currently on the active deck.
-   */
   public async preloadNextTrack(
     track: DJTrackSource | null,
     options?: { allowDuplicateOfActive?: boolean }
@@ -619,7 +1441,6 @@ export class DualDeckMixerEngine {
     const nextCh = this.decks[nextId];
     const activeCh = this.decks[this.activeDeckId];
 
-    // Guard against automatic duplicate-song loading across Deck A & Deck B
     if (
       track &&
       !options?.allowDuplicateOfActive &&
@@ -631,6 +1452,7 @@ export class DualDeckMixerEngine {
       nextCh.analysis = null;
       nextCh.status = 'empty';
       nextCh.loadedSrc = '';
+      nextCh.bufferReady = false;
       this.activePlan = null;
       this.transitionPhase = 'idle';
       this.emit();
@@ -643,6 +1465,7 @@ export class DualDeckMixerEngine {
       nextCh.analysis = null;
       nextCh.status = 'empty';
       nextCh.loadedSrc = '';
+      nextCh.bufferReady = false;
       this.activePlan = null;
       this.transitionPhase = 'idle';
       this.emit();
@@ -660,9 +1483,6 @@ export class DualDeckMixerEngine {
     await this.loadTrackOnDeck(nextId, track, { autoplay: false });
   }
 
-  /**
-   * Builds or retrieves a usable TrackAudioAnalysis (falls back gracefully if PCM decode is still in progress).
-   */
   private getEffectiveAnalysis(ch: DeckChannel): TrackAudioAnalysis | null {
     if (!ch.track) return null;
     if (ch.analysis) return ch.analysis;
@@ -676,10 +1496,6 @@ export class DualDeckMixerEngine {
     );
   }
 
-  /**
-   * Recomputes the TransitionPlan between the active deck and standby deck.
-   * Uses live audio element duration so mixOutSec ALWAYS fires accurately even if metadata duration differed.
-   */
   public recomputeTransitionPlan(): TransitionPlan | null {
     const active = this.decks[this.activeDeckId];
     const next = this.decks[this.getNextDeckId()];
@@ -695,7 +1511,6 @@ export class DualDeckMixerEngine {
     const nextAnalysis = this.getEffectiveAnalysis(next);
     if (!activeAnalysis || !nextAnalysis) return null;
 
-    // Anchor duration strictly to live decoded audio duration when available
     const realDurA =
       Number.isFinite(active.audio.duration) && active.audio.duration > 4
         ? active.audio.duration
@@ -730,15 +1545,14 @@ export class DualDeckMixerEngine {
     return plan;
   }
 
-  /**
-   * Manually triggers the intelligent transition immediately ("Mix Now" button).
-   */
   public async triggerTransitionNow(): Promise<void> {
+    this.unlockDecksInUserGesture();
     const active = this.decks[this.activeDeckId];
     const next = this.decks[this.getNextDeckId()];
     if (!active.track || !next.track) return;
     if (this.transitionPhase === 'mixing' || this.transitionInFlight) return;
 
+    this.setManualScratchOverrideState(false);
     this.recomputeTransitionPlan();
     await this.beginTransition(true);
   }
@@ -749,18 +1563,23 @@ export class DualDeckMixerEngine {
     const next = this.decks[this.getNextDeckId()];
     if (!active.track || !next.track) return;
 
+    // Respect active manual scratching (unless user explicitly tapped "Mix Now")
+    if (!manualTrigger && this.manualScratchOverride) return;
+
     this.transitionInFlight = true;
     try {
       this.ensureWebAudioGraph();
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume().catch(() => {});
+      }
+
       const plan = this.activePlan || this.recomputeTransitionPlan();
 
-      // Original mode or zero-duration cut (unless user explicitly pressed Mix Now!)
       if (!plan || (plan.transitionDurationSec <= 0.05 && !manualTrigger)) {
         await this.completeTransitionImmediate();
         return;
       }
 
-      // If user pressed Mix Now while in Original mode, perform a clean 4s studio crossfade
       const effectivePlan: TransitionPlan =
         plan.transitionDurationSec <= 0.05 && manualTrigger
           ? { ...plan, transitionDurationSec: 4, transitionType: 'outro-to-intro' }
@@ -772,12 +1591,10 @@ export class DualDeckMixerEngine {
       this.transitionStartedAtMs = Date.now();
       this.manualCrossfaderOverride = false;
 
-      // Ensure outgoing deck is playing if Mix Now was triggered while paused
-      if (active.audio.paused) {
+      if (active.audio.paused && !active.scratchActive) {
         await active.audio.play().catch(() => {});
       }
 
-      // Ensure incoming deck has its src resolved
       if (!next.loadedSrc) {
         const playableUrl = await resolveAuthorizedPlayableUrl(next.track);
         next.audio.src = playableUrl;
@@ -785,7 +1602,6 @@ export class DualDeckMixerEngine {
         next.loadedSrc = playableUrl;
       }
 
-      // Configure Deck B tempo sync (pitch-preserving by default) & Cue-In offset
       setPreservesPitch(next.audio, effectivePlan.preservePitch);
       const startRate = effectivePlan.beatSyncEnabled ? effectivePlan.targetPlaybackRate : 1.0;
       this.transitionInitialRateB = startRate;
@@ -804,17 +1620,23 @@ export class DualDeckMixerEngine {
         }
       }
 
-      try {
-        next.audio.currentTime = Math.max(0, cueStart);
-      } catch {}
-
       this.applyNormalizationToDeck(next);
       this.applyDeckGainAndEq(next, 0.001, effectivePlan.eqSweepEnabled ? -10 : 0);
 
+      // Start playback FIRST (some mobile browsers reject currentTime seeks before play/metadata)
       await next.audio.play();
+      next.autoplayUnlocked = true;
+      if (cueStart > 0.15) {
+        try {
+          next.audio.currentTime = Math.max(0, cueStart);
+        } catch {}
+      }
+
       active.status = 'transitioning';
       next.status = 'transitioning';
+      this.consecutiveErrorSkips = 0;
       this.startSchedulerLoop();
+      this.startScratchLoop();
 
       reportClientAiMetric({
         name: `djchancemix:transition:${effectivePlan.transitionType}`,
@@ -856,19 +1678,24 @@ export class DualDeckMixerEngine {
     const newActiveId = this.getNextDeckId();
     const newActive = this.decks[newActiveId];
 
-    // Release outgoing deck cleanly
     oldActive.audio.pause();
     oldActive.audio.playbackRate = 1.0;
     this.applyDeckGainAndEq(oldActive, 0, 0);
     oldActive.status = oldActive.track ? 'ready' : 'empty';
 
-    // Promote incoming deck to full active playback.
-    // BeatSync holds the club tempo lock and glides back to natural 1.0x over the next 16 seconds;
-    // every other mode has already ramped back during the blend.
     const plannedLock = this.activePlan;
     const lockedRate = newActive.audio.playbackRate || 1;
-    if (plannedLock?.mode === 'beatsync' && plannedLock.beatSyncEnabled && Math.abs(lockedRate - 1) > 0.002) {
-      this.tempoGlide = { deckId: newActiveId, fromRate: lockedRate, startedAtMs: Date.now(), durationMs: 16000 };
+    if (
+      plannedLock?.mode === 'beatsync' &&
+      plannedLock.beatSyncEnabled &&
+      Math.abs(lockedRate - 1) > 0.002
+    ) {
+      this.tempoGlide = {
+        deckId: newActiveId,
+        fromRate: lockedRate,
+        startedAtMs: Date.now(),
+        durationMs: 16000,
+      };
     } else {
       this.tempoGlide = null;
       newActive.audio.playbackRate = 1.0;
@@ -885,11 +1712,9 @@ export class DualDeckMixerEngine {
 
     const promotedTrack = newActive.track;
     if (promotedTrack) {
-      // Advance queue cursor synchronously FIRST
       this.onTrackAdvanced?.(promotedTrack);
     }
 
-    // Immediately preload & analyze the NEXT distinct track in the playlist!
     if (this.onRequestNextTrack) {
       const upcoming = this.onRequestNextTrack(promotedTrack?.id);
       void this.preloadNextTrack(upcoming, { allowDuplicateOfActive: false });
@@ -898,13 +1723,25 @@ export class DualDeckMixerEngine {
     this.emit();
   }
 
+  /**
+   * Bulletproof immediate track handover.
+   * If Deck B ever hits an autoplay lock on a strict mobile browser, hot-swaps seamlessly onto
+   * the ALREADY-UNLOCKED active deck element so continuous playback NEVER stops after 1 song!
+   */
   private async completeTransitionImmediate() {
-    const oldActive = this.decks[this.activeDeckId];
+    const oldActiveId = this.activeDeckId;
+    const oldActive = this.decks[oldActiveId];
     const newActiveId = this.getNextDeckId();
     const newActive = this.decks[newActiveId];
-    if (!newActive.track) {
+    const targetTrack = newActive.track;
+
+    if (!targetTrack) {
       this.transitionInFlight = false;
       return;
+    }
+
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume().catch(() => {});
     }
 
     oldActive.audio.pause();
@@ -913,44 +1750,112 @@ export class DualDeckMixerEngine {
     oldActive.status = 'ready';
     this.tempoGlide = null;
 
-    this.activeDeckId = newActiveId;
-    this.crossfaderPosition = newActiveId === 'A' ? 0 : 1;
     this.transitionPhase = 'idle';
     this.transitionProgress = 0;
     this.transitionInFlight = false;
     this.activePlan = null;
 
+    if (!newActive.loadedSrc) {
+      try {
+        const url = await resolveAuthorizedPlayableUrl(targetTrack);
+        newActive.audio.src = url;
+        newActive.audio.load();
+        newActive.loadedSrc = url;
+      } catch {}
+    }
+
     newActive.audio.playbackRate = 1.0;
+    this.applyNormalizationToDeck(newActive);
+    this.applyDeckGainAndEq(newActive, 1, 0);
+
+    let playedOnNewDeck = false;
     try {
-      newActive.audio.currentTime =
+      await newActive.audio.play();
+      newActive.autoplayUnlocked = true;
+      const startSeek =
         this.config.removeSilenceGaps &&
         this.config.defaultMode !== 'original' &&
         newActive.analysis?.activeStartSec
           ? newActive.analysis.activeStartSec
           : 0;
-    } catch {}
-    this.applyNormalizationToDeck(newActive);
-    this.applyDeckGainAndEq(newActive, 1, 0);
-    try {
-      await newActive.audio.play();
-      newActive.status = 'playing';
-      this.startSchedulerLoop();
-    } catch {}
+      if (startSeek > 0.15) {
+        try {
+          newActive.audio.currentTime = startSeek;
+        } catch {}
+      }
+      playedOnNewDeck = true;
+    } catch (playErr) {
+      console.warn('[DJChanceMix] Standby deck play blocked — hot-swapping onto unlocked active deck:', playErr);
+    }
 
-    const promotedTrack = newActive.track;
-    if (promotedTrack) {
-      this.onTrackAdvanced?.(promotedTrack);
+    if (playedOnNewDeck) {
+      this.activeDeckId = newActiveId;
+      this.crossfaderPosition = newActiveId === 'A' ? 0 : 1;
+      newActive.status = 'playing';
+      this.consecutiveErrorSkips = 0;
+      this.startSchedulerLoop();
+      this.startScratchLoop();
+
+      this.onTrackAdvanced?.(targetTrack);
+      if (this.onRequestNextTrack) {
+        void this.preloadNextTrack(this.onRequestNextTrack(targetTrack.id), {
+          allowDuplicateOfActive: false,
+        });
+      }
+      this.emit();
+      return;
     }
-    if (this.onRequestNextTrack) {
-      void this.preloadNextTrack(this.onRequestNextTrack(promotedTrack?.id), {
-        allowDuplicateOfActive: false,
-      });
+
+    // RESCUE PATH: Play the next track directly on the ALREADY-UNLOCKED oldActive HTMLAudioElement!
+    try {
+      const rescueUrl = newActive.loadedSrc || (await resolveAuthorizedPlayableUrl(targetTrack));
+      oldActive.track = targetTrack;
+      oldActive.analysis = newActive.analysis;
+      oldActive.loadedSrc = rescueUrl;
+      oldActive.audio.src = rescueUrl;
+      oldActive.audio.load();
+      oldActive.audio.playbackRate = 1.0;
+      this.applyNormalizationToDeck(oldActive);
+      this.applyDeckGainAndEq(oldActive, 1, 0);
+      this.applyDeckGainAndEq(newActive, 0, 0);
+      this.activeDeckId = oldActiveId;
+      this.crossfaderPosition = oldActiveId === 'A' ? 0 : 1;
+
+      await oldActive.audio.play();
+      oldActive.status = 'playing';
+      this.consecutiveErrorSkips = 0;
+      this.startSchedulerLoop();
+      this.startScratchLoop();
+
+      if (this.audioCtx) {
+        void this.prepareDeckScratchBuffer(oldActiveId, targetTrack);
+      }
+
+      this.onTrackAdvanced?.(targetTrack);
+      if (this.onRequestNextTrack) {
+        const following = this.onRequestNextTrack(targetTrack.id);
+        void this.preloadNextTrack(following, { allowDuplicateOfActive: false });
+      }
+      this.emit();
+    } catch (rescueErr) {
+      console.warn('[DJChanceMix] Rescue playback failed, advancing to subsequent track:', rescueErr);
+      if (this.consecutiveErrorSkips < 4 && this.onRequestNextTrack) {
+        this.consecutiveErrorSkips++;
+        const nextAfter = this.onRequestNextTrack(targetTrack.id);
+        if (nextAfter && nextAfter.id !== targetTrack.id) {
+          void this.playTrack(nextAfter);
+          return;
+        }
+      }
+      this.emit();
     }
-    this.emit();
   }
 
   private handleDeckEnded(deckId: DeckId) {
     if (deckId !== this.activeDeckId) return;
+    const ch = this.decks[deckId];
+    if (ch.scratchActive) return;
+
     if (this.transitionPhase === 'mixing') {
       this.finishTransition();
       return;
@@ -959,16 +1864,16 @@ export class DualDeckMixerEngine {
     if (next.track) {
       void this.completeTransitionImmediate();
     } else if (this.onRequestNextTrack) {
-      const upcoming = this.onRequestNextTrack(this.decks[deckId].track?.id);
+      const upcoming = this.onRequestNextTrack(ch.track?.id);
       if (upcoming) {
         void this.playTrack(upcoming);
       } else {
-        this.decks[deckId].status = 'paused';
+        ch.status = 'paused';
         this.stopSchedulerLoop();
         this.emit();
       }
     } else {
-      this.decks[deckId].status = 'paused';
+      ch.status = 'paused';
       this.stopSchedulerLoop();
       this.emit();
     }
@@ -977,12 +1882,31 @@ export class DualDeckMixerEngine {
   private handleDeckError(deckId: DeckId) {
     const ch = this.decks[deckId];
     if (!ch.track) return;
+    const failedTrackId = ch.track.id;
     ch.status = 'error';
     ch.error = 'Playback interrupted — advancing to next track cleanly.';
+
+    if (this.consecutiveErrorSkips >= 5) {
+      this.emit();
+      return;
+    }
+    this.consecutiveErrorSkips++;
+
     if (deckId === this.activeDeckId) {
       const next = this.decks[this.getNextDeckId()];
-      if (next.track) {
+      if (next.track && next.status !== 'error') {
         void this.completeTransitionImmediate();
+      } else if (this.onRequestNextTrack) {
+        const upcoming = this.onRequestNextTrack(failedTrackId);
+        if (upcoming && upcoming.id !== failedTrackId) {
+          void this.playTrack(upcoming);
+        }
+      }
+    } else if (this.onRequestNextTrack) {
+      // Standby deck failed to load: immediately preload the next healthy track so continuous mixing never stalls!
+      const replacement = this.onRequestNextTrack(failedTrackId);
+      if (replacement && replacement.id !== failedTrackId && replacement.id !== this.decks[this.activeDeckId].track?.id) {
+        void this.preloadNextTrack(replacement, { allowDuplicateOfActive: false });
       }
     }
     this.emit();
@@ -1000,11 +1924,55 @@ export class DualDeckMixerEngine {
     }
   }
 
+  /**
+   * Monitors whether the active deck has reached `mixOutSec` (called from BOTH `setInterval` and `timeupdate`!).
+   */
+  private checkAutoTransitionTrigger() {
+    if (this.manualScratchOverride) return;
+    if (this.config.defaultMode === 'original') return;
+    if (this.transitionInFlight || this.transitionPhase === 'mixing') return;
+
+    const active = this.decks[this.activeDeckId];
+    const next = this.decks[this.getNextDeckId()];
+    if (!active.track || active.audio.paused || active.scratchActive) return;
+
+    // Ensure a distinct next track is preloaded if queue has more songs
+    if (!next.track && this.onRequestNextTrack) {
+      const upcoming = this.onRequestNextTrack(active.track.id);
+      if (upcoming) {
+        void this.preloadNextTrack(upcoming, { allowDuplicateOfActive: false });
+      }
+      return;
+    }
+
+    if (!next.track || next.status === 'error') return;
+
+    const curTime = active.audio.currentTime || 0;
+    const dur =
+      Number.isFinite(active.audio.duration) && active.audio.duration > 4
+        ? active.audio.duration
+        : active.analysis?.duration || active.track.duration || 0;
+
+    if (dur <= 6) return;
+
+    const plan = this.activePlan || this.recomputeTransitionPlan();
+    if (plan && plan.transitionDurationSec > 0.1) {
+      const triggerTime = Math.max(
+        2,
+        Math.min(dur - Math.min(plan.transitionDurationSec, dur * 0.3), plan.mixOutSec)
+      );
+      if (curTime >= triggerTime) {
+        void this.beginTransition(false);
+      }
+    }
+  }
+
   private onTick() {
     const active = this.decks[this.activeDeckId];
     const next = this.decks[this.getNextDeckId()];
 
-    const isAnyPlaying = !active.audio.paused || !next.audio.paused;
+    const isAnyPlaying =
+      !active.audio.paused || !next.audio.paused || active.scratchActive || next.scratchActive;
     if (!isAnyPlaying) {
       this.stopSchedulerLoop();
       this.emit();
@@ -1057,9 +2025,6 @@ export class DualDeckMixerEngine {
       this.applyDeckGainAndEq(active, outGain, outBassDb);
       this.applyDeckGainAndEq(next, inGain, inBassDb);
 
-      // Tempo handling during the blend:
-      // - BeatSync: hold the incoming deck locked to the outgoing BPM for the WHOLE blend (glides back afterwards)
-      // - AutoMix / Harmonic: smoothly return Deck B to natural 1.0x over the second half
       if (this.activePlan.beatSyncEnabled && this.activePlan.mode !== 'beatsync' && progress > 0.55) {
         const rampP = (progress - 0.55) / 0.45;
         const rate = this.transitionInitialRateB + (1.0 - this.transitionInitialRateB) * rampP;
@@ -1075,35 +2040,14 @@ export class DualDeckMixerEngine {
       return;
     }
 
-    // 2. Armed transition monitor: fire smoothly whenever active track reaches mixOutSec!
-    const curTime = active.audio.currentTime || 0;
-    const dur =
-      Number.isFinite(active.audio.duration) && active.audio.duration > 4
-        ? active.audio.duration
-        : active.analysis?.duration || active.track?.duration || 0;
+    // 2. Armed transition monitor
+    this.checkAutoTransitionTrigger();
 
-    if (
-      this.config.defaultMode !== 'original' &&
-      !this.transitionInFlight &&
-      next.track &&
-      next.status !== 'error' &&
-      dur > 6
-    ) {
-      const plan = this.activePlan || this.recomputeTransitionPlan();
-      if (plan && plan.transitionDurationSec > 0.1) {
-        // Clamp triggerTime cleanly against actual live duration so transition NEVER misses!
-        const triggerTime = Math.max(
-          2,
-          Math.min(dur - Math.min(plan.transitionDurationSec, dur * 0.3), plan.mixOutSec)
-        );
-        if (curTime >= triggerTime) {
-          void this.beginTransition(false);
-          return;
-        }
-      }
+    const now = Date.now();
+    if (now - this.lastTickEmitMs >= 80) {
+      this.lastTickEmitMs = now;
+      this.emit();
     }
-
-    this.emit();
   }
 
   // ── Manual Transport & Mixer Controls ────────────────────────────────
@@ -1113,7 +2057,13 @@ export class DualDeckMixerEngine {
     const next = this.decks[this.getNextDeckId()];
     if (!active.track) return;
 
-    this.ensureWebAudioGraph();
+    this.unlockDecksInUserGesture();
+
+    if (active.scratchActive) {
+      this.handOffScratchToNormalPlayback(active, false);
+      return;
+    }
+
     if (!active.audio.paused) {
       active.audio.pause();
       active.status = 'paused';
@@ -1125,22 +2075,39 @@ export class DualDeckMixerEngine {
     } else {
       this.onBeforePlayExternalPause?.();
       await active.audio.play();
+      active.autoplayUnlocked = true;
       active.status = this.transitionPhase === 'mixing' ? 'transitioning' : 'playing';
       if (this.transitionPhase === 'mixing' && next.track) {
         await next.audio.play().catch(() => {});
         next.status = 'transitioning';
       }
       this.startSchedulerLoop();
+      this.startScratchLoop();
+      if (this.audioCtx) {
+        void this.prepareDeckScratchBuffer(this.activeDeckId, active.track);
+        if (next.track) void this.prepareDeckScratchBuffer(this.getNextDeckId(), next.track);
+      }
     }
     this.emit();
   }
 
   public pauseAll(): void {
-    this.decks.A.audio.pause();
-    this.decks.B.audio.pause();
-    if (this.decks.A.track && this.decks.A.status === 'playing') this.decks.A.status = 'paused';
-    if (this.decks.B.track && this.decks.B.status === 'playing') this.decks.B.status = 'paused';
+    for (const id of ['A', 'B'] as DeckId[]) {
+      const ch = this.decks[id];
+      if (ch.scratchActive) {
+        ch.scratchNode?.disengage();
+        ch.scratchActive = false;
+      }
+      ch.activeTechnique = null;
+      ch.physics.reversePlayback = false;
+      ch.audio.pause();
+      if (ch.track && (ch.status === 'playing' || ch.status === 'transitioning')) {
+        ch.status = 'paused';
+      }
+    }
+    this.setManualScratchOverrideState(false);
     this.stopSchedulerLoop();
+    this.stopScratchLoop();
     this.emit();
   }
 
@@ -1149,9 +2116,15 @@ export class DualDeckMixerEngine {
     if (!ch.track) return;
     const dur = Number.isFinite(ch.audio.duration) ? ch.audio.duration : ch.track.duration || 0;
     const clamped = Math.max(0, Math.min(dur > 0 ? dur - 0.1 : seconds, seconds));
-    try {
-      ch.audio.currentTime = clamped;
-    } catch {}
+    if (ch.scratchActive && ch.scratchNode) {
+      ch.scratchPosSec = clamped;
+      ch.scratchNode.updateControl({ positionSec: clamped });
+    } else {
+      try {
+        ch.audio.currentTime = clamped;
+      } catch {}
+      ch.scratchPosSec = clamped;
+    }
     this.emit();
   }
 
@@ -1216,10 +2189,10 @@ export class DualDeckMixerEngine {
     this.applyDeckGainAndEq(this.decks.A, gainA, this.decks.A.bassEqDb);
     this.applyDeckGainAndEq(this.decks.B, gainB, this.decks.B.bassEqDb);
 
-    if (clamped > 0.08 && this.decks.B.track && this.decks.B.audio.paused && !this.decks.A.audio.paused) {
+    if (clamped > 0.08 && this.decks.B.track && this.decks.B.audio.paused && !this.decks.B.scratchActive && !this.decks.A.audio.paused) {
       void this.decks.B.audio.play().catch(() => {});
       this.decks.B.status = 'playing';
-    } else if (clamped < 0.92 && this.decks.A.track && this.decks.A.audio.paused && !this.decks.B.audio.paused) {
+    } else if (clamped < 0.92 && this.decks.A.track && this.decks.A.audio.paused && !this.decks.A.scratchActive && !this.decks.B.audio.paused) {
       void this.decks.A.audio.play().catch(() => {});
       this.decks.A.status = 'playing';
     }
@@ -1229,9 +2202,14 @@ export class DualDeckMixerEngine {
 
   public dispose() {
     this.stopSchedulerLoop();
+    this.stopScratchLoop();
+    this.decks.A.scratchNode?.dispose();
+    this.decks.B.scratchNode?.dispose();
     this.decks.A.audio.pause();
     this.decks.B.audio.pause();
+    this.setManualScratchOverrideState(false);
     this.listeners.clear();
+    this.scratchTelemetryListeners.clear();
   }
 
   // ── Snapshot Computation ─────────────────────────────────────────────
@@ -1258,7 +2236,6 @@ export class DualDeckMixerEngine {
     this.analyserNode.getByteFrequencyData(this.analyserFreqData);
     const binCount = this.analyserFreqData.length;
     const bands = new Array<number>(16).fill(0);
-    // Use lower 75% of bins (audible musical spectrum) grouped into 16 bars
     const usableBins = Math.max(16, Math.floor(binCount * 0.72));
     const step = Math.max(1, Math.floor(usableBins / 16));
     for (let b = 0; b < 16; b++) {
@@ -1277,10 +2254,43 @@ export class DualDeckMixerEngine {
       const dur =
         Number.isFinite(ch.audio?.duration) && ch.audio.duration > 0
           ? ch.audio.duration
-          : ch.analysis?.duration || ch.track?.duration || 0;
-      const curTime = Number.isFinite(ch.audio?.currentTime) ? ch.audio.currentTime : 0;
-      const rate = Number.isFinite(ch.audio?.playbackRate) ? ch.audio.playbackRate : 1;
+          : ch.scratchNode?.getDurationSec() || ch.analysis?.duration || ch.track?.duration || 0;
+      const curTime = ch.scratchActive
+        ? ch.scratchPosSec
+        : Number.isFinite(ch.audio?.currentTime)
+          ? ch.audio.currentTime
+          : 0;
+      const rate = ch.scratchActive
+        ? ch.physics.velocity
+        : Number.isFinite(ch.audio?.playbackRate)
+          ? ch.audio.playbackRate
+          : 1;
       const baseBpm = ch.analysis?.bpm || ch.track?.bpm || null;
+
+      const scratch: DeckScratchSnapshot = {
+        isTouching: ch.physics.isTouching,
+        isScratchAudioActive: ch.scratchActive,
+        bufferReady: ch.bufferReady,
+        engineKind: ch.scratchNode ? ch.scratchNode.getEngineKind() : this.scratchEngineKind,
+        angleRad: ch.physics.angleRad,
+        velocity: ch.scratchActive
+          ? ch.physics.velocity
+          : !ch.audio.paused
+            ? ch.audio.playbackRate || 1
+            : 0,
+        direction: classifyScratchDirection(
+          ch.scratchActive
+            ? ch.physics.velocity
+            : !ch.audio.paused
+              ? ch.audio.playbackRate || 1
+              : 0
+        ),
+        reversePlayback: ch.physics.reversePlayback,
+        activeTechnique: ch.activeTechnique?.id || (ch.physics.reversePlayback ? 'reverse' : null),
+        faderGateOpen: ch.faderGateOpen,
+        cuePointSec: ch.cuePointSec,
+      };
+
       return {
         deckId: ch.id,
         track: ch.track,
@@ -1290,10 +2300,11 @@ export class DualDeckMixerEngine {
         duration: dur,
         volume: ch.volume,
         gainApplied: ch.gainApplied,
-        playbackRate: rate,
-        effectiveBpm: baseBpm ? Math.round(baseBpm * rate * 10) / 10 : null,
+        playbackRate: Number.isFinite(ch.audio?.playbackRate) ? ch.audio.playbackRate : 1,
+        effectiveBpm: baseBpm ? Math.round(baseBpm * Math.abs(rate || 1) * 10) / 10 : null,
         bassEqDb: ch.bassEqDb,
         error: ch.error,
+        scratch,
       };
     };
 
@@ -1303,6 +2314,7 @@ export class DualDeckMixerEngine {
 
     let secondsUntilTransition: number | null = null;
     if (
+      !this.manualScratchOverride &&
       this.transitionPhase === 'armed' &&
       this.activePlan &&
       this.activePlan.transitionDurationSec > 0 &&
@@ -1319,6 +2331,8 @@ export class DualDeckMixerEngine {
       deckBSnap.status === 'playing' ||
       deckASnap.status === 'transitioning' ||
       deckBSnap.status === 'transitioning' ||
+      this.decks.A.scratchActive ||
+      this.decks.B.scratchActive ||
       this.transitionPhase === 'mixing';
 
     const limitingActive = Boolean(
@@ -1344,6 +2358,8 @@ export class DualDeckMixerEngine {
       limitingActive,
       djFilterAmount: this.djFilterAmount,
       spectrumBands: meters.spectrum,
+      scratchSettings: { ...this.scratchSettings },
+      manualScratchOverride: this.manualScratchOverride,
     };
   }
 

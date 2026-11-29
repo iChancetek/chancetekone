@@ -40,6 +40,7 @@ const nextConfig: NextConfig = {
     ];
     return [
       { source: "/sw.js", headers: [...noStore, { key: "Service-Worker-Allowed", value: "/" }] },
+      { source: "/worklets/:path*", headers: [...noStore, ...corsHeaders] },
       { source: "/manifest.webmanifest", headers: noStore },
       {
         source: "/images/:path*",

@@ -181,6 +181,115 @@ export interface TransitionPlan {
 
 export type DeckId = 'A' | 'B';
 
+export type ScratchSkillMode = 'beginner' | 'intermediate' | 'professional';
+
+export type ScratchReleaseBehavior = 'resume-playback' | 'coast-to-play' | 'vinyl-stop';
+
+export type ScratchDirection = 'forward' | 'backward' | 'stopped';
+
+export type ScratchTechniqueId =
+  | 'baby'
+  | 'forward'
+  | 'backward'
+  | 'chirp'
+  | 'transform'
+  | 'flare'
+  | 'drag'
+  | 'backspin-short'
+  | 'backspin-long'
+  | 'needle-drop'
+  | 'reverse'
+  | 'vinyl-brake'
+  | 'vinyl-stop';
+
+export interface ScratchSettings {
+  skillMode: ScratchSkillMode;
+  /** Finger angular-to-audio scratch multiplier (0.4 .. 2.5) */
+  sensitivity: number;
+  /** Technique macro & scrub speed scaling (0.5 .. 2.0) */
+  scratchSpeed: number;
+  /** Platter slipmat inertia on release (0.1 tight battle .. 0.95 heavy momentum) */
+  inertia: number;
+  /** Vinyl Brake slowdown duration in milliseconds (120 .. 2000) */
+  brakeTimeMs: number;
+  /** What happens when the finger lifts off the platter */
+  releaseBehavior: ScratchReleaseBehavior;
+}
+
+export const SCRATCH_MODE_PRESETS: Record<
+  ScratchSkillMode,
+  {
+    label: string;
+    tagline: string;
+    description: string;
+    settings: ScratchSettings;
+  }
+> = {
+  beginner: {
+    label: 'Beginner',
+    tagline: 'Guided Baby & Easy Backspin',
+    description:
+      'Lower forgiving sensitivity, gentle slipmat damping, auto-resume on release, and guided Baby Scratch & Easy Backspin assists.',
+    settings: {
+      skillMode: 'beginner',
+      sensitivity: 0.78,
+      scratchSpeed: 0.9,
+      inertia: 0.52,
+      brakeTimeMs: 750,
+      releaseBehavior: 'resume-playback',
+    },
+  },
+  intermediate: {
+    label: 'Intermediate',
+    tagline: 'Manual Scratch & Chirp Control',
+    description:
+      'Balanced sensitivity for crisp forward/backward cuts, Chirp & Transform macros, adjustable vinyl coasting, and custom cue points.',
+    settings: {
+      skillMode: 'intermediate',
+      sensitivity: 1.1,
+      scratchSpeed: 1.05,
+      inertia: 0.68,
+      brakeTimeMs: 600,
+      releaseBehavior: 'coast-to-play',
+    },
+  },
+  professional: {
+    label: 'Professional',
+    tagline: 'Raw 1:1 Dual-Platter Turntablism',
+    description:
+      'Full high-torque direct-drive manual control across both decks simultaneously, Transform/Flare fader tap, Reverse, Needle Drop, and custom pitch.',
+    settings: {
+      skillMode: 'professional',
+      sensitivity: 1.45,
+      scratchSpeed: 1.2,
+      inertia: 0.82,
+      brakeTimeMs: 420,
+      releaseBehavior: 'coast-to-play',
+    },
+  },
+};
+
+export const DEFAULT_SCRATCH_SETTINGS: ScratchSettings = {
+  ...SCRATCH_MODE_PRESETS.intermediate.settings,
+};
+
+export interface DeckScratchSnapshot {
+  isTouching: boolean;
+  isScratchAudioActive: boolean;
+  bufferReady: boolean;
+  engineKind: 'audioworklet' | 'script-fallback' | 'html-fallback';
+  /** Current platter angle in radians (synchronized to actual audio playback) */
+  angleRad: number;
+  /** Live signed velocity multiplier (1.0 = normal fwd, -1.0 = reverse, 0 = stopped) */
+  velocity: number;
+  direction: ScratchDirection;
+  reversePlayback: boolean;
+  activeTechnique: ScratchTechniqueId | null;
+  faderGateOpen: boolean;
+  /** User-set Cue anchor point in seconds */
+  cuePointSec: number;
+}
+
 export interface DJTrackSource {
   id: string;
   title: string;
@@ -209,6 +318,7 @@ export interface DeckSnapshot {
   effectiveBpm: number | null;
   bassEqDb: number;
   error?: string | null;
+  scratch: DeckScratchSnapshot;
 }
 
 export type TransitionPhase = 'idle' | 'preparing' | 'armed' | 'mixing' | 'completing';
@@ -233,6 +343,10 @@ export interface MixerEngineSnapshot {
   djFilterAmount: number;
   /** Live 16-band master frequency bars (0..1) while actively playing */
   spectrumBands: number[];
+  /** Current touchscreen scratching preferences */
+  scratchSettings: ScratchSettings;
+  /** True while the user is manually scratching / braking / reversing (overrides AutoMix) */
+  manualScratchOverride: boolean;
 }
 
 export const MIX_MODE_META: Record<

@@ -296,6 +296,11 @@ class RadioOrchestrator {
     isFirstSong = false,
     isStationBump = false
   ): Promise<RadioQueueItem> {
+    // Never interrupt an active manual DJChanceMix touchscreen scratching performance
+    if (typeof window !== 'undefined' && (window as any).__CHANCETEK_DJ_MANUAL_ACTIVE) {
+      return { ...item, hasIntro: false };
+    }
+
     const station = state.station;
     const previousSong = state.recentlyPlayed[0] ?? null;
 

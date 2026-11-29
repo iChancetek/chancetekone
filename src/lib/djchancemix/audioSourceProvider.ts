@@ -102,30 +102,98 @@ export function trackToDJSource(track: Track): DJTrackSource {
 }
 
 /**
+ * Builds a rich multi-artist Studio Mix queue by round-robin interleaving across artists
+ * so no single artist (e.g. 19 consecutive Michael Jackson tracks) dominates the default DJ queue.
+ */
+export function buildDiverseStudioMix(sources: DJTrackSource[], limit = 30): DJTrackSource[] {
+  if (sources.length <= 2) return [...sources];
+
+  const byArtist = new Map<string, DJTrackSource[]>();
+  for (const track of sources) {
+    const key = (track.artistName || 'ChanceTEK One').toLowerCase().trim();
+    const list = byArtist.get(key) || [];
+    list.push(track);
+    byArtist.set(key, list);
+  }
+
+  // Sort artist buckets so flagship multi-genre diversity leads naturally (putting non-dominant artists up front too)
+  const buckets = Array.from(byArtist.values());
+  // Rotate starting offset slightly if a single huge album sits at index 0
+  if (buckets.length > 3 && buckets[0].length > 10) {
+    const first = buckets.shift()!;
+    buckets.splice(Math.min(3, buckets.length), 0, first);
+  }
+
+  const interleaved: DJTrackSource[] = [];
+  let round = 0;
+  while (interleaved.length < limit) {
+    let addedInRound = false;
+    for (const bucket of buckets) {
+      if (round < bucket.length && interleaved.length < limit) {
+        interleaved.push(bucket[round]);
+        addedInRound = true;
+      }
+    }
+    if (!addedInRound) break;
+    round++;
+  }
+  return interleaved;
+}
+
+/**
  * Converts music items in a ChanceTEK One Playlist into DJTrackSource[] ready for mixing.
+ * Matches by ID, normalized title+artist, direct item audioUrl, or resilient studio stream
+ * so NO music track in a playlist is ever silently dropped.
  */
 export function playlistToDJSources(playlist: Playlist): DJTrackSource[] {
-  const catalogById = new Map(MusicCatalogService.getAllTracks().map((t) => [t.id, t]));
+  const allCatalog = MusicCatalogService.getAllTracks();
+  const catalogById = new Map(allCatalog.map((t) => [t.id, t]));
+  const norm = (s?: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const catalogByTitleArtist = new Map(
+    allCatalog.map((t) => [`${norm(t.title)}::${norm(t.artistName)}`, t])
+  );
+  const catalogByTitle = new Map(allCatalog.map((t) => [norm(t.title), t]));
   const result: DJTrackSource[] = [];
 
   for (const item of playlist.items || []) {
-    if (item.mediaType !== 'music') continue;
-    const catTrack = catalogById.get(item.mediaId);
+    if (item.mediaType && item.mediaType !== 'music') continue;
+
+    const catTrack =
+      catalogById.get(item.mediaId) ||
+      catalogByTitleArtist.get(`${norm(item.title)}::${norm(item.artistName)}`) ||
+      catalogByTitle.get(norm(item.title));
+
     if (catTrack) {
       result.push(trackToDJSource(catTrack));
-    } else if (item.audioUrl) {
-      result.push({
+      continue;
+    }
+
+    const fallbackAudio =
+      (item.audioUrl && item.audioUrl.trim()) ||
+      getAuthenticAudioUrl({
         id: item.mediaId || item.id,
         title: item.title,
         artistName: item.artistName || 'ChanceTEK One',
-        coverUrl: item.coverUrl || '/images/studio_cover.jpg',
-        audioUrl: item.audioUrl,
-        duration: item.duration || 180,
+        audioUrl: item.audioUrl || '',
+      }) ||
+      getResilientAudioFallback({
+        id: item.mediaId || item.id,
+        title: item.title,
+        artistName: item.artistName || 'ChanceTEK One',
         genre: item.genre || 'Music',
-        bpm: item.bpm,
-        sourceType: item.audioUrl.startsWith('indexeddb://') ? 'indexeddb' : 'authorized-stream',
       });
-    }
+
+    result.push({
+      id: item.mediaId || item.id,
+      title: item.title,
+      artistName: item.artistName || 'ChanceTEK One',
+      coverUrl: item.coverUrl || '/images/studio_cover.jpg',
+      audioUrl: fallbackAudio,
+      duration: item.duration || 180,
+      genre: item.genre || 'Music',
+      bpm: item.bpm,
+      sourceType: fallbackAudio.startsWith('indexeddb://') ? 'indexeddb' : 'authorized-stream',
+    });
   }
 
   return result;

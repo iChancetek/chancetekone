@@ -3,7 +3,6 @@
 import React, { useMemo, useState } from 'react';
 import Image from 'next/image';
 import {
-  Disc3,
   Activity,
   Music2,
   Sliders,
@@ -13,13 +12,20 @@ import {
   RotateCcw,
   AlertTriangle,
   ShieldCheck,
-  Play,
-  Pause,
   FolderOpen,
   Search,
   X,
   RefreshCw,
   Waves,
+  Scissors,
+  GraduationCap,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Flag,
+  Rewind,
+  OctagonX,
+  Disc3,
 } from 'lucide-react';
 import {
   DeckId,
@@ -27,8 +33,15 @@ import {
   DJTrackSource,
   MixConfiguration,
   MixerEngineSnapshot,
+  SCRATCH_MODE_PRESETS,
+  ScratchReleaseBehavior,
+  ScratchSettings,
+  ScratchSkillMode,
+  ScratchTechniqueId,
 } from '@/types/djchancemix';
+import { SCRATCH_TECHNIQUES } from '@/lib/djchancemix/scratch/vinylPhysics';
 import { WaveformCanvas } from './WaveformCanvas';
+import { VinylTurntable } from './VinylTurntable';
 
 interface DualDeckConsoleProps {
   snapshot: MixerEngineSnapshot;
@@ -43,6 +56,19 @@ interface DualDeckConsoleProps {
   onCrossfaderChange: (pos: number) => void;
   onDjFilterChange: (amount: number) => void;
   onTriggerMixNow: () => void;
+  // Touchscreen DJ Scratching Callbacks
+  onPlatterTouchStart: (deckId: DeckId) => void;
+  onPlatterTouchMove: (deckId: DeckId, deltaAngleRad: number, angularVelRadPerSec: number) => void;
+  onPlatterTouchEnd: (deckId: DeckId, releaseAngularVelRadPerSec: number) => void;
+  onDeckFaderGate: (deckId: DeckId, open: boolean) => void;
+  onSetDeckCue: (deckId: DeckId) => void;
+  onNeedleDrop: (deckId: DeckId) => void;
+  onTriggerTechnique: (deckId: DeckId, tech: ScratchTechniqueId) => void;
+  onScratchSkillMode: (mode: ScratchSkillMode) => void;
+  onUpdateScratchSettings: (partial: Partial<ScratchSettings>) => void;
+  onResumeAutoMixFromScratch: () => void;
+  onToggleScratchTrainer: () => void;
+  showScratchTrainer: boolean;
 }
 
 function formatTime(sec: number): string {
@@ -51,6 +77,13 @@ function formatTime(sec: number): string {
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
 }
+
+const SKILL_MODES: ScratchSkillMode[] = ['beginner', 'intermediate', 'professional'];
+const RELEASE_OPTIONS: Array<{ id: ScratchReleaseBehavior; label: string }> = [
+  { id: 'resume-playback', label: 'Instant Resume' },
+  { id: 'coast-to-play', label: 'Vinyl Inertia Coast' },
+  { id: 'vinyl-stop', label: 'Vinyl Stop' },
+];
 
 export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
   snapshot,
@@ -65,14 +98,39 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
   onCrossfaderChange,
   onDjFilterChange,
   onTriggerMixNow,
+  onPlatterTouchStart,
+  onPlatterTouchMove,
+  onPlatterTouchEnd,
+  onDeckFaderGate,
+  onSetDeckCue,
+  onNeedleDrop,
+  onTriggerTechnique,
+  onScratchSkillMode,
+  onUpdateScratchSettings,
+  onResumeAutoMixFromScratch,
+  onToggleScratchTrainer,
+  showScratchTrainer,
 }) => {
   const [pickerDeck, setPickerDeck] = useState<DeckId | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [mobileDeckView, setMobileDeckView] = useState<'A' | 'B' | 'both'>('A');
+  const [showScratchTuning, setShowScratchTuning] = useState(false);
 
   const plan = snapshot.activeTransitionPlan;
+  const scratchSettings = snapshot.scratchSettings;
   const maxPct = config.maxTempoAdjustmentPercent;
   const minRate = 1 - maxPct / 100;
   const maxRate = 1 + maxPct / 100;
+
+  const visibleTechniques = useMemo(() => {
+    const mode = scratchSettings.skillMode;
+    return SCRATCH_TECHNIQUES.filter((t) => {
+      if (mode === 'professional') return true;
+      if (mode === 'intermediate') return t.skillLevel !== 'professional' || t.id === 'transform';
+      // Beginner: clean, forgiving essentials
+      return t.skillLevel === 'beginner';
+    });
+  }, [scratchSettings.skillMode]);
 
   const filteredPickerTracks = useMemo(() => {
     if (!pickerDeck) return [];
@@ -86,39 +144,52 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
           (t.genre || '').toLowerCase().includes(q)
         );
       })
-      .slice(0, 50);
+      .slice(0, 60);
   }, [pickerDeck, pickerQuery, availableTracks]);
 
   const filterLabel =
     Math.abs(snapshot.djFilterAmount) < 0.04
       ? 'Clean Flat'
       : snapshot.djFilterAmount < 0
-      ? `LPF ${Math.round(Math.abs(snapshot.djFilterAmount) * 100)}%`
-      : `HPF ${Math.round(snapshot.djFilterAmount * 100)}%`;
+        ? `LPF ${Math.round(Math.abs(snapshot.djFilterAmount) * 100)}%`
+        : `HPF ${Math.round(snapshot.djFilterAmount * 100)}%`;
 
   const renderDeck = (deckId: DeckId) => {
     const deck: DeckSnapshot = snapshot.decks[deckId];
     const isActive = snapshot.activeDeck === deckId;
-    const isPlayingDeck = deck.status === 'playing' || deck.status === 'transitioning';
+    const isPlayingDeck =
+      deck.status === 'playing' || deck.status === 'transitioning' || deck.scratch.isScratchAudioActive;
     const isDeckA = deckId === 'A';
     const accentText = isDeckA ? 'text-brand-gold' : 'text-cyan-300';
-    const borderGlow = isActive
+    const borderGlow = deck.scratch.isTouching
       ? isDeckA
-        ? 'border-brand-gold/55 shadow-[0_0_32px_rgba(245,195,68,0.16)]'
-        : 'border-cyan-400/55 shadow-[0_0_32px_rgba(34,211,238,0.16)]'
-      : deck.status === 'transitioning'
-      ? 'border-fuchsia-400/55 shadow-[0_0_32px_rgba(232,121,249,0.2)]'
-      : 'border-white/10';
+        ? 'border-brand-gold shadow-[0_0_40px_rgba(245,195,68,0.28)]'
+        : 'border-cyan-400 shadow-[0_0_40px_rgba(34,211,238,0.28)]'
+      : isActive
+        ? isDeckA
+          ? 'border-brand-gold/55 shadow-[0_0_32px_rgba(245,195,68,0.16)]'
+          : 'border-cyan-400/55 shadow-[0_0_32px_rgba(34,211,238,0.16)]'
+        : deck.status === 'transitioning'
+          ? 'border-fuchsia-400/55 shadow-[0_0_32px_rgba(232,121,249,0.2)]'
+          : 'border-white/10';
 
     const tempoDeltaPct = Math.round((deck.playbackRate - 1) * 1000) / 10;
     const hotCues = (deck.analysis?.sections || []).slice(0, 5);
 
+    // Responsive smartphone visibility: portrait single-deck switcher vs md+ side-by-side dual turntables!
+    const mobileHideClass =
+      mobileDeckView === 'both'
+        ? ''
+        : mobileDeckView === deckId
+          ? ''
+          : 'hidden md:block';
+
     return (
       <div
         key={deckId}
-        className={`rounded-3xl p-4 sm:p-5 bg-[#0a0a14]/95 border transition-all space-y-3.5 ${borderGlow}`}
+        className={`${mobileHideClass} rounded-3xl p-4 sm:p-5 bg-[#0a0a14]/95 border transition-all space-y-3.5 ${borderGlow}`}
       >
-        {/* Deck Header + Manual Load Button */}
+        {/* Deck Header + SYNC + Manual Load */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
@@ -131,23 +202,22 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
               Deck {deckId}
             </span>
             <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
-              {isActive
-                ? deck.status === 'transitioning'
-                  ? 'Mixing Out'
-                  : isPlayingDeck
-                  ? 'On Air'
-                  : 'Loaded'
-                : deck.status === 'transitioning'
-                ? 'Mixing In'
-                : deck.track
-                ? 'Cued Next'
-                : 'Empty'}
+              {deck.scratch.isTouching
+                ? 'Scratching Live'
+                : deck.scratch.reversePlayback
+                  ? 'Reverse Play'
+                  : isActive
+                    ? deck.status === 'transitioning'
+                      ? 'Mixing Out'
+                      : isPlayingDeck
+                        ? 'On Air'
+                        : 'Loaded'
+                    : deck.status === 'transitioning'
+                      ? 'Mixing In'
+                      : deck.track
+                        ? 'Cued Next'
+                        : 'Empty'}
             </span>
-            {deck.analysis?.analysisStatus === 'ready' && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-mono text-[9px] font-bold">
-                DSP
-              </span>
-            )}
             {Math.abs(deck.bassEqDb) > 0.5 && (
               <span className="px-2 py-0.5 rounded-full bg-brand-purple/25 border border-brand-purple/50 text-brand-neon font-mono text-[9px] font-bold">
                 EQ {deck.bassEqDb.toFixed(0)}dB
@@ -185,79 +255,162 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
           </div>
         </div>
 
-        {/* Platter + Track Metadata + Independent Play/Cue */}
-        <div className="flex items-center gap-3.5">
-          <div className="relative shrink-0">
-            <div
-              className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 bg-neutral-900 shadow-lg ${
-                isDeckA ? 'border-brand-gold/65' : 'border-cyan-400/65'
-              } ${isPlayingDeck ? 'animate-spin-slow' : ''}`}
-            >
-              {deck.track ? (
-                <Image
-                  src={deck.track.coverUrl || '/images/studio_cover.jpg'}
-                  alt={deck.track.title}
-                  fill
-                  unoptimized
-                  className="object-cover"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-neutral-600">
-                  <Disc3 className="w-8 h-8" />
-                </div>
-              )}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="w-4 h-4 rounded-full bg-[#090910] border border-white/30" />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onToggleDeckPlay(deckId)}
-              disabled={!deck.track}
-              className={`absolute -bottom-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center shadow-lg border border-black/50 transition-transform hover:scale-110 disabled:opacity-30 cursor-pointer ${
-                isDeckA ? 'bg-brand-gold text-black' : 'bg-cyan-400 text-black'
-              }`}
-              title={isPlayingDeck ? `Pause Deck ${deckId}` : `Play Deck ${deckId}`}
-            >
-              {isPlayingDeck ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-              )}
-            </button>
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-1">
-            <h4 className="text-sm sm:text-base font-extrabold text-white truncate">
-              {deck.track?.title || `Click "Load ${deckId}" to add a song`}
-            </h4>
-            <p className="text-xs text-neutral-400 truncate">
-              {deck.track?.artistName || 'Manual or automatic DJ cueing ready'}
+        {/* Track Identity & Live BPM / Key Chips */}
+        <div className="space-y-1">
+          <h4 className="text-sm sm:text-base font-extrabold text-white truncate">
+            {deck.track?.title || `Tap "Load ${deckId}" to drop vinyl`}
+          </h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-neutral-400 truncate max-w-[60%]">
+              {deck.track?.artistName || 'Ready for live touchscreen scratching'}
             </p>
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono">
               <span
-                className={`px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[11px] font-mono font-bold ${accentText}`}
+                className={`px-2 py-0.5 rounded-md bg-white/5 border border-white/10 font-bold ${accentText}`}
               >
                 {deck.effectiveBpm
                   ? `${deck.effectiveBpm} BPM`
                   : deck.analysis?.bpm
-                  ? `${deck.analysis.bpm} BPM`
-                  : '-- BPM'}
+                    ? `${deck.analysis.bpm} BPM`
+                    : '-- BPM'}
               </span>
-              <span className="px-2 py-0.5 rounded-md bg-brand-purple/20 border border-brand-purple/40 text-[11px] font-mono font-bold text-white">
-                {deck.analysis?.camelotCode || '--'} · {deck.analysis?.musicalKey || 'Analyzing'}
+              <span className="px-2 py-0.5 rounded-md bg-brand-purple/20 border border-brand-purple/40 font-bold text-white">
+                {deck.analysis?.camelotCode || '--'}
               </span>
-              {deck.analysis && (
-                <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-mono text-neutral-300">
-                  {deck.analysis.integratedLufs} LUFS · E{deck.analysis.energyScore}
-                </span>
-              )}
             </div>
           </div>
         </div>
 
-        {/* Waveform + Beat Grid Canvas */}
+        {/* REALISTIC INTERACTIVE VIRTUAL VINYL TURNTABLE */}
+        <VinylTurntable
+          deckId={deckId}
+          deck={deck}
+          isActive={isActive}
+          sizeClass={
+            mobileDeckView !== 'both'
+              ? 'w-60 h-60 sm:w-64 sm:h-64 md:w-56 md:h-56 xl:w-64 xl:h-64'
+              : 'w-44 h-44 sm:w-52 sm:h-52 xl:w-60 xl:h-60'
+          }
+          onTogglePlay={() => onToggleDeckPlay(deckId)}
+          onTouchStart={() => onPlatterTouchStart(deckId)}
+          onTouchMove={(dAngle, vel) => onPlatterTouchMove(deckId, dAngle, vel)}
+          onTouchEnd={(relVel) => onPlatterTouchEnd(deckId, relVel)}
+        />
+
+        {/* Core DJ Performance Action Row: CUE, SET CUE, FADER CUT PAD, REVERSE, BRAKE */}
+        <div className="grid grid-cols-5 gap-1.5">
+          <button
+            type="button"
+            disabled={!deck.track}
+            onClick={() => onNeedleDrop(deckId)}
+            className="py-2 px-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10px] font-black uppercase tracking-wider flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 disabled:opacity-35 cursor-pointer"
+            title={`Needle Drop to Cue (${formatTime(deck.scratch.cuePointSec)})`}
+          >
+            <Flag className="w-3.5 h-3.5" />
+            <span>CUE {formatTime(deck.scratch.cuePointSec)}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!deck.track}
+            onClick={() => onSetDeckCue(deckId)}
+            className="py-2 px-1.5 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-neutral-200 text-[10px] font-extrabold uppercase flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 disabled:opacity-35 cursor-pointer"
+            title="Store current playhead as Cue Point"
+          >
+            <Disc3 className="w-3.5 h-3.5 text-brand-gold" />
+            <span>SET CUE</span>
+          </button>
+
+          {/* Touch-Responsive Momentary Fader Cut Pad (for live Chirp, Transform & Flare!) */}
+          <button
+            type="button"
+            disabled={!deck.track}
+            style={{ touchAction: 'none' }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {}
+              onDeckFaderGate(deckId, false);
+            }}
+            onPointerUp={(e) => {
+              e.preventDefault();
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {}
+              onDeckFaderGate(deckId, true);
+            }}
+            onPointerCancel={() => onDeckFaderGate(deckId, true)}
+            className={`py-2 px-1.5 rounded-xl border text-[10px] font-black uppercase flex flex-col items-center justify-center gap-0.5 transition-all select-none touch-none disabled:opacity-35 cursor-pointer ${
+              !deck.scratch.faderGateOpen
+                ? 'bg-rose-500 border-rose-300 text-white scale-95 shadow-[0_0_16px_rgba(244,63,94,0.65)]'
+                : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/40 text-rose-200'
+            }`}
+            title="Hold to mute/cut audio cleanly while scratching (Chirp, Transform, Flare)"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>{!deck.scratch.faderGateOpen ? 'CUT!' : 'FADER CUT'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!deck.track}
+            onClick={() => onTriggerTechnique(deckId, 'reverse')}
+            className={`py-2 px-1.5 rounded-xl border text-[10px] font-black uppercase flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 disabled:opacity-35 cursor-pointer ${
+              deck.scratch.reversePlayback
+                ? 'bg-fuchsia-500 text-white border-fuchsia-300 shadow-[0_0_16px_rgba(217,70,239,0.5)]'
+                : 'bg-fuchsia-500/10 hover:bg-fuchsia-500/25 border-fuchsia-400/35 text-fuchsia-200'
+            }`}
+            title="Toggle real-time Reverse Playback (-1.0x backward audio)"
+          >
+            <Rewind className="w-3.5 h-3.5" />
+            <span>REV</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!deck.track}
+            onClick={() => onTriggerTechnique(deckId, 'vinyl-brake')}
+            className="py-2 px-1.5 rounded-xl bg-white/5 hover:bg-amber-500/20 border border-white/15 hover:border-amber-400/45 text-neutral-200 hover:text-amber-200 text-[10px] font-extrabold uppercase flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 disabled:opacity-35 cursor-pointer"
+            title={`Vinyl Brake power-down (${scratchSettings.brakeTimeMs}ms)`}
+          >
+            <OctagonX className="w-3.5 h-3.5 text-amber-400" />
+            <span>BRAKE</span>
+          </button>
+        </div>
+
+        {/* Real-Audio DJ Scratch Technique Pads (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Backspins, Stop) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-wider text-neutral-500">
+            <span>Scratch Techniques · {SCRATCH_MODE_PRESETS[scratchSettings.skillMode].label}</span>
+            <span>Real Audio DSP</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {visibleTechniques
+              .filter((t) => t.id !== 'reverse' && t.id !== 'vinyl-brake' && t.id !== 'needle-drop')
+              .map((tech) => {
+                const isRunning = deck.scratch.activeTechnique === tech.id;
+                return (
+                  <button
+                    key={tech.id}
+                    type="button"
+                    disabled={!deck.track}
+                    onClick={() => onTriggerTechnique(deckId, tech.id)}
+                    title={tech.description}
+                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold border transition-all active:scale-95 disabled:opacity-35 cursor-pointer ${
+                      isRunning
+                        ? 'bg-brand-gold text-black border-brand-gold shadow-[0_0_14px_rgba(245,195,68,0.5)]'
+                        : 'bg-white/[0.04] hover:bg-brand-purple/25 border-white/10 hover:border-brand-gold/45 text-neutral-200 hover:text-white'
+                    }`}
+                  >
+                    {tech.shortLabel}
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+
+        {/* Waveform + Beat Grid Canvas (Tap anywhere for instant Needle Drop!) */}
         <div className="space-y-1.5">
           <WaveformCanvas
             analysis={deck.analysis}
@@ -277,14 +430,14 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
               {isActive && plan?.mixOutSec
                 ? `Mix-Out ${formatTime(plan.mixOutSec)}`
                 : !isActive && plan?.cueInSec !== undefined
-                ? `Cue-In ${formatTime(plan.cueInSec)}`
-                : deck.analysis?.timeSignature || '4/4'}
+                  ? `Cue-In ${formatTime(plan.cueInSec)}`
+                  : deck.analysis?.timeSignature || '4/4'}
             </span>
             <span>-{formatTime(Math.max(0, deck.duration - deck.currentTime))}</span>
           </div>
         </div>
 
-        {/* Hot Cue Section Pads (Real DSP-Detected Sections) */}
+        {/* Hot Cue Section Pads */}
         {hotCues.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <span className="text-[9px] font-mono uppercase tracking-wider text-neutral-500 shrink-0">
@@ -296,7 +449,7 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
                 type="button"
                 onClick={() => onSeekDeck(deckId, sec.startSec)}
                 className="px-2 py-1 rounded-lg bg-white/5 hover:bg-brand-gold/20 border border-white/10 hover:border-brand-gold/40 text-[10px] font-bold uppercase text-neutral-300 hover:text-brand-gold transition-all shrink-0 cursor-pointer"
-                title={`Jump to ${sec.type} at ${formatTime(sec.startSec)}`}
+                title={`Needle Drop to ${sec.type} at ${formatTime(sec.startSec)}`}
               >
                 {sec.type} {formatTime(sec.startSec)}
               </button>
@@ -304,11 +457,11 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
           </div>
         )}
 
-        {/* Per-Deck Tempo & Trim Faders */}
+        {/* Per-Deck Pitch / Tempo & Channel Gain Faders */}
         <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/10">
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-neutral-400 uppercase">Tempo</span>
+              <span className="text-neutral-400 uppercase">Pitch / Tempo</span>
               <div className="flex items-center gap-1">
                 <span className={`font-bold ${tempoDeltaPct !== 0 ? accentText : 'text-neutral-300'}`}>
                   {tempoDeltaPct > 0 ? '+' : ''}
@@ -334,7 +487,7 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
               value={deck.playbackRate}
               onChange={(e) => onTempoChange(deckId, parseFloat(e.target.value))}
               className="w-full accent-brand-gold cursor-pointer h-1.5"
-              aria-label={`Deck ${deckId} tempo slider`}
+              aria-label={`Deck ${deckId} pitch slider`}
             />
           </div>
 
@@ -364,13 +517,199 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
 
   return (
     <section className="space-y-4">
-      {/* Dual Decks Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Touchscreen Scratching Toolbar: Skill Modes + Mobile Deck Switcher + Physics Tuning + Scratch Trainer */}
+      <div className="rounded-3xl p-4 bg-[#0b0a16]/95 border border-white/10 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* 3 Scratch Modes: Beginner | Intermediate | Professional */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-brand-gold mr-1">
+              Scratch Mode:
+            </span>
+            {SKILL_MODES.map((m) => {
+              const meta = SCRATCH_MODE_PRESETS[m];
+              const active = scratchSettings.skillMode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onScratchSkillMode(m)}
+                  title={meta.description}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                    active
+                      ? 'bg-brand-gold text-black border-brand-gold shadow-[0_0_16px_rgba(245,195,68,0.3)]'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Smartphone Portrait Deck Switcher (hidden on md+ tablets/desktops where both decks appear side by side) */}
+            <div className="flex md:hidden items-center p-0.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold">
+              {(['A', 'B', 'both'] as const).map((view) => (
+                <button
+                  key={view}
+                  type="button"
+                  onClick={() => setMobileDeckView(view)}
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                    mobileDeckView === view
+                      ? 'bg-brand-gold text-black font-black'
+                      : 'text-neutral-300'
+                  }`}
+                >
+                  {view === 'both' ? 'Split' : `Deck ${view}`}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowScratchTuning((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                showScratchTuning
+                  ? 'bg-brand-purple/30 border-brand-neon text-white'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-brand-gold" />
+              <span>Vinyl Physics</span>
+              {showScratchTuning ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleScratchTrainer}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                showScratchTrainer
+                  ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                  : 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-400/35 text-emerald-300'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4" />
+              <span>Scratch Trainer</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Manual Scratch AutoMix Override Banner */}
+        {snapshot.manualScratchOverride && (
+          <div className="p-2.5 px-3.5 rounded-2xl bg-brand-gold/15 border border-brand-gold/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-brand-gold font-bold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>
+                Manual DJ Control Active — AutoMix &amp; AI Radio DJ paused while you scratch.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={onResumeAutoMixFromScratch}
+              className="px-3 py-1 rounded-xl bg-brand-gold text-black font-black text-[11px] uppercase tracking-wider hover:scale-105 transition-transform cursor-pointer"
+            >
+              Resume AutoMix
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Vinyl Physics & Scratch Sensitivity Rack */}
+        {showScratchTuning && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-3 border-t border-white/10">
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono">
+                <span className="text-neutral-400">Sensitivity</span>
+                <span className="text-brand-gold font-bold">{scratchSettings.sensitivity.toFixed(2)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.4}
+                max={2.5}
+                step={0.05}
+                value={scratchSettings.sensitivity}
+                onChange={(e) => onUpdateScratchSettings({ sensitivity: parseFloat(e.target.value) })}
+                className="w-full accent-brand-gold cursor-pointer h-1.5"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono">
+                <span className="text-neutral-400">Scratch Speed</span>
+                <span className="text-cyan-300 font-bold">{scratchSettings.scratchSpeed.toFixed(2)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.05}
+                value={scratchSettings.scratchSpeed}
+                onChange={(e) => onUpdateScratchSettings({ scratchSpeed: parseFloat(e.target.value) })}
+                className="w-full accent-cyan-400 cursor-pointer h-1.5"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono">
+                <span className="text-neutral-400">Platter Inertia</span>
+                <span className="text-white font-bold">{Math.round(scratchSettings.inertia * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.1}
+                max={0.95}
+                step={0.05}
+                value={scratchSettings.inertia}
+                onChange={(e) => onUpdateScratchSettings({ inertia: parseFloat(e.target.value) })}
+                className="w-full accent-brand-purple cursor-pointer h-1.5"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] font-mono">
+                <span className="text-neutral-400">Brake Time</span>
+                <span className="text-amber-300 font-bold">{scratchSettings.brakeTimeMs}ms</span>
+              </div>
+              <input
+                type="range"
+                min={120}
+                max={2000}
+                step={40}
+                value={scratchSettings.brakeTimeMs}
+                onChange={(e) => onUpdateScratchSettings({ brakeTimeMs: parseInt(e.target.value, 10) })}
+                className="w-full accent-amber-400 cursor-pointer h-1.5"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[10px] font-mono text-neutral-400 block">Release Behavior</span>
+              <div className="flex gap-1">
+                {RELEASE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateScratchSettings({ releaseBehavior: opt.id })}
+                    className={`flex-1 py-1 px-1 rounded-lg text-[9px] font-bold border transition-all cursor-pointer ${
+                      scratchSettings.releaseBehavior === opt.id
+                        ? 'bg-brand-gold text-black border-brand-gold'
+                        : 'bg-white/5 border-white/10 text-neutral-300'
+                    }`}
+                  >
+                    {opt.id === 'resume-playback' ? 'Resume' : opt.id === 'coast-to-play' ? 'Coast' : 'Stop'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Dual Vinyl Turntable Decks Grid (Side-by-Side on Tablets, Landscape & Desktop; Full-Width Switchable on Portrait Phones) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {renderDeck('A')}
         {renderDeck('B')}
       </div>
 
-      {/* Central Pro DJ Mixer Bridge: Live Spectrum + Filter Sweep + Crossfader + Telemetry */}
+      {/* Central Pro DJ Mixer Bridge: Live 16-Band Spectrum + DJ Filter Sweep + Crossfader + Telemetry */}
       <div
         className={`rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-[#120d22]/95 via-[#0b0a15]/95 to-[#0a1420]/95 border transition-all space-y-4 ${
           snapshot.transitionPhase === 'mixing'
@@ -378,7 +717,6 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
             : 'border-white/10'
         }`}
       >
-        {/* Live 16-Band Spectrum Visualizer + Active Mix Beam */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
           <div className="flex items-end gap-1 h-9 flex-1 max-w-md px-2 py-1 rounded-xl bg-black/50 border border-white/5">
             {snapshot.spectrumBands.map((val, idx) => (
@@ -391,15 +729,14 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
                     idx < 5
                       ? 'linear-gradient(to top, #7c3aed, #f5c344)'
                       : idx < 11
-                      ? 'linear-gradient(to top, #f59e0b, #fde047)'
-                      : 'linear-gradient(to top, #06b6d4, #67e8f9)',
+                        ? 'linear-gradient(to top, #f59e0b, #fde047)'
+                        : 'linear-gradient(to top, #06b6d4, #67e8f9)',
                   opacity: snapshot.isPlaying ? 0.92 : 0.22,
                 }}
               />
             ))}
           </div>
 
-          {/* Club Color Filter Sweep Control (LPF <-> HPF) */}
           <div className="flex items-center gap-3 min-w-[220px] sm:w-64">
             <div className="flex-1 space-y-1">
               <div className="flex items-center justify-between text-[10px] font-mono">
@@ -461,7 +798,7 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
               step={0.01}
               value={snapshot.crossfaderPosition}
               onChange={(e) => onCrossfaderChange(parseFloat(e.target.value))}
-              className="w-full h-2 accent-brand-gold cursor-pointer"
+              className="w-full h-3 accent-brand-gold cursor-pointer"
               aria-label="DJ Crossfader Deck A to Deck B"
             />
           </div>
@@ -564,7 +901,11 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
                 {plan.preservePitch ? 'Pitch-Preserving Time Stretch' : 'Turntable Pitch Shift Enabled'}
               </span>
               <span>·</span>
-              <span>{snapshot.webAudioActive ? 'Web Audio 32-bit DSP Active' : 'Dual-Deck Stream Mode'}</span>
+              <span>
+                {snapshot.webAudioActive
+                  ? 'Web Audio 32-bit DSP + AudioWorklet Scratch Ready'
+                  : 'Dual-Deck Stream Mode'}
+              </span>
             </div>
           </div>
         )}

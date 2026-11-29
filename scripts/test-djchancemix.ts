@@ -19,7 +19,16 @@ import {
   planTransition,
 } from '../src/lib/djchancemix/transitionIntelligence';
 import { computeCrossfadeGains } from '../src/lib/djchancemix/dualDeckEngine';
-import { DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
+import {
+  angularVelocityToPlaybackRate,
+  computeAngularDelta,
+  createInitialVinylPhysicsState,
+  evaluateScratchTechniqueFrame,
+  stepVinylPhysics,
+  VINYL_NOMINAL_RAD_PER_SEC,
+} from '../src/lib/djchancemix/scratch/vinylPhysics';
+import { buildDiverseStudioMix } from '../src/lib/djchancemix/audioSourceProvider';
+import { DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
 
 const SR = 22050;
 
@@ -360,6 +369,104 @@ async function runTests() {
     assert.equal(orderedTracks[1].id, 't3', `Expected t3 (98 BPM 8B) right after t1, got ${orderedTracks[1].id}`);
     assert.equal(orderedTracks[2].id, 't4', `Expected t4 (104 BPM 9B) third, got ${orderedTracks[2].id}`);
     assert.ok(avgCompatibility >= 70);
+  });
+
+  // 8. Touchscreen Vinyl Scratching Physics & Real-Audio Techniques
+  await check('Touchscreen polar math: clockwise advances audio (+), counterclockwise reverses (-), unwraps ±π', () => {
+    const cw = computeAngularDelta(Math.PI - 0.1, -Math.PI + 0.15);
+    assert.ok(cw > 0 && Math.abs(cw - 0.25) < 1e-6, `Expected clockwise +0.25 rad, got ${cw}`);
+    const ccw = computeAngularDelta(-Math.PI + 0.1, Math.PI - 0.15);
+    assert.ok(ccw < 0 && Math.abs(ccw + 0.25) < 1e-6, `Expected counterclockwise -0.25 rad, got ${ccw}`);
+
+    const fwdRate = angularVelocityToPlaybackRate(VINYL_NOMINAL_RAD_PER_SEC * 1.5, 1.0);
+    const revRate = angularVelocityToPlaybackRate(-VINYL_NOMINAL_RAD_PER_SEC * 2.0, 1.0);
+    assert.ok(fwdRate > 1.4 && fwdRate < 1.6, `Expected +1.5x forward rate, got ${fwdRate}`);
+    assert.ok(revRate < -1.9 && revRate > -2.1, `Expected -2.0x reverse rate, got ${revRate}`);
+  });
+
+  await check('Vinyl Physics: Vinyl Brake slows smoothly to 0 and Inertia release recovers to 1.0x', () => {
+    const brakeState = createInitialVinylPhysicsState();
+    brakeState.velocity = 1.0;
+    brakeState.braking = { active: true, startVelocity: 1.0, elapsedMs: 0, durationMs: 500 };
+    let midVel = 1.0;
+    let finalStopped = false;
+    for (let i = 0; i < 40; i++) {
+      const res = stepVinylPhysics(brakeState, 0.02, DEFAULT_SCRATCH_SETTINGS, 1.0, true);
+      if (i === 10) midVel = res.velocity;
+      if (res.stopped) {
+        finalStopped = true;
+        break;
+      }
+    }
+    assert.ok(midVel > 0.1 && midVel < 0.85, `Expected smooth brake slowdown, got midVel=${midVel}`);
+    assert.equal(finalStopped, true, 'Vinyl Brake must reach a full stop');
+
+    const coastState = createInitialVinylPhysicsState();
+    coastState.velocity = -2.5;
+    let settled = false;
+    for (let i = 0; i < 80; i++) {
+      const res = stepVinylPhysics(coastState, 0.025, DEFAULT_SCRATCH_SETTINGS, 1.0, true);
+      if (res.settledToNormalPlayback) {
+        settled = true;
+        break;
+      }
+    }
+    assert.equal(settled, true, 'Vinyl inertia coast should smoothly recover to normal 1.0x playback');
+  });
+
+  await check('All DJ Scratch Techniques generate authentic bidirectional velocities & fader cuts', () => {
+    const techs = [
+      'baby',
+      'forward',
+      'backward',
+      'chirp',
+      'transform',
+      'flare',
+      'drag',
+      'backspin-short',
+      'backspin-long',
+    ] as const;
+    for (const tech of techs) {
+      let sawReverse = false;
+      let sawGateCut = false;
+      let completed = false;
+      for (let t = 0; t <= 2.2; t += 0.03) {
+        const f = evaluateScratchTechniqueFrame(tech, t, 1.0);
+        if (f.velocity < -0.2) sawReverse = true;
+        if (f.faderGate < 0.5) sawGateCut = true;
+        if (f.done) {
+          completed = true;
+          break;
+        }
+      }
+      assert.equal(sawReverse, true, `Technique ${tech} must include genuine reverse audio motion`);
+      assert.equal(completed, true, `Technique ${tech} must complete cleanly`);
+      if (tech === 'chirp' || tech === 'transform' || tech === 'flare' || tech === 'forward' || tech === 'backward') {
+        assert.equal(sawGateCut, true, `Technique ${tech} must apply fader-gate cuts`);
+      }
+    }
+  });
+
+  await check('Studio Mix builder interleaves across artists (never 18 Michael Jackson tracks in a row)', () => {
+    const skewed: DJTrackSource[] = [
+      ...Array.from({ length: 19 }, (_, i) => ({
+        id: `mj-${i}`,
+        title: `MJ Track ${i}`,
+        artistName: 'Michael Jackson',
+        coverUrl: '',
+        audioUrl: '',
+        duration: 210,
+        genre: 'Pop',
+        sourceType: 'catalog' as const,
+      })),
+      { id: 'jj-1', title: 'Got Til Its Gone', artistName: 'Janet Jackson', coverUrl: '', audioUrl: '', duration: 210, genre: 'R&B', sourceType: 'catalog' },
+      { id: 'lv-1', title: 'Never Too Much', artistName: 'Luther Vandross', coverUrl: '', audioUrl: '', duration: 210, genre: 'Soul', sourceType: 'catalog' },
+      { id: 'av-1', title: 'Separated', artistName: 'Avant', coverUrl: '', audioUrl: '', duration: 210, genre: 'R&B', sourceType: 'catalog' },
+      { id: 'ct-1', title: 'I Wish', artistName: 'Carl Thomas', coverUrl: '', audioUrl: '', duration: 210, genre: 'R&B', sourceType: 'catalog' },
+    ];
+    const diverse = buildDiverseStudioMix(skewed, 20);
+    const firstFiveArtists = new Set(diverse.slice(0, 5).map((t) => t.artistName));
+    assert.ok(firstFiveArtists.size >= 4, `Expected multi-artist diversity in first 5 tracks, got ${Array.from(firstFiveArtists).join(', ')}`);
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);
