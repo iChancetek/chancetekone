@@ -95,9 +95,9 @@ export const DJChanceMixStudio: React.FC = () => {
   const [snapshot, setSnapshot] = useState<MixerEngineSnapshot>(() =>
     engineRef.current.getSnapshot()
   );
-  const [config, setConfig] = useState<MixConfiguration>(() =>
-    DJChanceMixConfigService.loadLocalConfig()
-  );
+  const [config, setConfig] = useState<MixConfiguration>(() => ({
+    ...DEFAULT_MIX_CONFIGURATION,
+  }));
   const [showConsole, setShowConsole] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [showScratchTrainer, setShowScratchTrainer] = useState(false);

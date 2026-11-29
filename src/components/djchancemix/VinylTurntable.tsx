@@ -50,7 +50,6 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const platterRef = useRef<HTMLDivElement | null>(null);
   const velocityBadgeRef = useRef<HTMLSpanElement | null>(null);
-  const dirBadgeRef = useRef<HTMLSpanElement | null>(null);
 
   // Per-deck independent pointer tracking (supports simultaneous Deck A + Deck B multi-touch!)
   const activePointerIdRef = useRef<number | null>(null);
@@ -63,10 +62,12 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
     deck.scratch.direction
   );
 
-  // Subscribe to 60fps zero-rerender DOM platter telemetry directly from DualDeckMixerEngine
+  // Subscribe to 60fps zero-rerender DOM platter telemetry directly from DualDeckMixerEngine.
+  // IMPORTANT: Only mutate CSS transform on platterRef and textContent on the childless
+  // velocityBadgeRef — NEVER mutate textContent on a React-managed node with JSX children!
   useEffect(() => {
     const engine = getSharedDJMixerEngine();
-    const applyAngle = (angleRad: number, velocity: number, dir: 'forward' | 'backward' | 'stopped') => {
+    const applyTelemetry = (angleRad: number, velocity: number, dir: 'forward' | 'backward' | 'stopped') => {
       if (platterRef.current) {
         const deg = (angleRad * 180) / Math.PI;
         platterRef.current.style.transform = `rotate(${deg.toFixed(2)}deg)`;
@@ -75,19 +76,15 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
         const sign = velocity > 0.02 ? '+' : '';
         velocityBadgeRef.current.textContent = `${sign}${velocity.toFixed(2)}x`;
       }
-      if (dirBadgeRef.current) {
-        dirBadgeRef.current.textContent =
-          dir === 'forward' ? 'FWD ↻' : dir === 'backward' ? 'REV ↺' : 'HOLD ■';
-      }
+      setLiveDirection((prev) => (prev === dir ? prev : dir));
     };
 
     // Initial position sync
-    applyAngle(deck.scratch.angleRad, deck.scratch.velocity, deck.scratch.direction);
+    applyTelemetry(deck.scratch.angleRad, deck.scratch.velocity, deck.scratch.direction);
 
     const unsub = engine.subscribeScratchTelemetry((t: LiveScratchTelemetry) => {
       if (t.deckId !== deckId) return;
-      applyAngle(t.angleRad, t.velocity, t.direction);
-      setLiveDirection((prev) => (prev === t.direction ? prev : t.direction));
+      applyTelemetry(t.angleRad, t.velocity, t.direction);
     });
 
     return () => unsub();
@@ -128,7 +125,7 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
+    } catch { }
 
     setFingerOverlay({ x: polar.localX, y: polar.localY });
     onTouchStart();
@@ -162,7 +159,7 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
     activePointerIdRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
+    } catch { }
 
     const now = performance.now();
     // If finger paused >80ms before releasing, release cleanly with 0 flick velocity
@@ -187,27 +184,24 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
       <div className="w-full flex items-center justify-between gap-2 text-[10px] font-mono">
         <div className="flex items-center gap-1.5">
           <span
-            ref={dirBadgeRef}
-            className={`px-2 py-0.5 rounded-md border font-black uppercase tracking-wider transition-colors ${
-              liveDirection === 'backward'
+            className={`px-2 py-0.5 rounded-md border font-black uppercase tracking-wider transition-colors ${liveDirection === 'backward'
                 ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-300'
                 : liveDirection === 'forward'
                   ? isDeckA
                     ? 'bg-brand-gold/15 border-brand-gold/45 text-brand-gold'
                     : 'bg-cyan-500/15 border-cyan-400/45 text-cyan-300'
                   : 'bg-white/5 border-white/15 text-neutral-400'
-            }`}
+              }`}
           >
             {liveDirection === 'forward' ? 'FWD ↻' : liveDirection === 'backward' ? 'REV ↺' : 'HOLD ■'}
           </span>
 
+          {/* Childless span updated imperatively at 60fps so React never conflicts with DOM text nodes */}
           <span
             ref={velocityBadgeRef}
-            className="px-2 py-0.5 rounded-md bg-black/60 border border-white/10 text-white font-bold"
-          >
-            {deck.scratch.velocity > 0.02 ? '+' : ''}
-            {deck.scratch.velocity.toFixed(2)}x
-          </span>
+            className="px-2 py-0.5 rounded-md bg-black/60 border border-white/10 text-white font-bold min-w-[46px] text-center"
+            suppressHydrationWarning
+          />
 
           {deck.scratch.activeTechnique && (
             <span className="px-2 py-0.5 rounded-md bg-brand-purple/35 border border-brand-neon/50 text-brand-gold font-black uppercase animate-pulse">
@@ -218,11 +212,10 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
 
         <div className="flex items-center gap-1">
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9px] font-bold ${
-              deck.scratch.bufferReady
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9px] font-bold ${deck.scratch.bufferReady
                 ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
                 : 'bg-white/5 border-white/10 text-neutral-400'
-            }`}
+              }`}
             title={
               deck.scratch.bufferReady
                 ? `Real-time bidirectional ${deck.scratch.engineKind} scratch buffer loaded`
@@ -425,9 +418,8 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
               onTogglePlay();
             }}
             disabled={!deck.track}
-            className={`absolute -bottom-2.5 right-3 z-30 w-10 h-10 rounded-full flex items-center justify-center shadow-xl border-2 border-[#0b0a14] transition-transform hover:scale-110 active:scale-95 disabled:opacity-30 cursor-pointer ${
-              isDeckA ? 'bg-brand-gold text-black' : 'bg-cyan-400 text-black'
-            }`}
+            className={`absolute -bottom-2.5 right-3 z-30 w-10 h-10 rounded-full flex items-center justify-center shadow-xl border-2 border-[#0b0a14] transition-transform hover:scale-110 active:scale-95 disabled:opacity-30 cursor-pointer ${isDeckA ? 'bg-brand-gold text-black' : 'bg-cyan-400 text-black'
+              }`}
             title={isPlayingDeck ? `Pause Deck ${deckId}` : `Play Deck ${deckId}`}
             aria-label={isPlayingDeck ? `Pause Deck ${deckId}` : `Play Deck ${deckId}`}
           >
