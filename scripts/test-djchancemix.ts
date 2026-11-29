@@ -27,7 +27,7 @@ import {
   stepVinylPhysics,
   VINYL_NOMINAL_RAD_PER_SEC,
 } from '../src/lib/djchancemix/scratch/vinylPhysics';
-import { buildDiverseStudioMix } from '../src/lib/djchancemix/audioSourceProvider';
+import { buildDiverseStudioMix, toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
 import { DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
 
 const SR = 22050;
@@ -467,6 +467,14 @@ async function runTests() {
     const diverse = buildDiverseStudioMix(skewed, 20);
     const firstFiveArtists = new Set(diverse.slice(0, 5).map((t) => t.artistName));
     assert.ok(firstFiveArtists.size >= 4, `Expected multi-artist diversity in first 5 tracks, got ${Array.from(firstFiveArtists).join(', ')}`);
+  });
+
+  await check('CORS-safe DJ audio proxy wraps Firebase Storage & cross-origin CDN URLs while keeping local/blob direct', () => {
+    const fb = 'https://firebasestorage.googleapis.com/v0/b/spadesworks8.firebasestorage.app/o/media%2Ftest.mp3?alt=media&token=abc';
+    const proxied = toCorsSafeDJAudioUrl(fb);
+    assert.ok(proxied.startsWith('/api/djchancemix/stream?url='), `Expected same-origin stream proxy, got ${proxied}`);
+    assert.equal(toCorsSafeDJAudioUrl('/audio/uploads/test.mp3'), '/audio/uploads/test.mp3');
+    assert.equal(toCorsSafeDJAudioUrl('blob:https://chancetekone.us/123'), 'blob:https://chancetekone.us/123');
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);

@@ -29,8 +29,51 @@ export const MAX_LOCAL_AUDIO_FILE_BYTES = 150 * 1024 * 1024; // 150 MB safe ceil
 const localObjectUrls = new Map<string, string>();
 const localFilesRegistry = new Map<string, DJTrackSource>();
 
+const PROXYABLE_AUDIO_HOSTS = new Set([
+  'firebasestorage.googleapis.com',
+  'storage.googleapis.com',
+  '8ofspadesworks.us',
+  'www.8ofspadesworks.us',
+  'chancetekone.us',
+  'www.chancetekone.us',
+  'chancetekone.com',
+  'www.chancetekone.com',
+]);
+
+/**
+ * Ensures cross-origin Firebase Storage / CDN audio streams are served through ChanceTEK One's
+ * same-origin CORS-safe streaming proxy (`/api/djchancemix/stream`) so Web Audio 32-bit DSP,
+ * real PCM BPM/Key analysis, AudioWorklet Touchscreen Scratching, and Dual-Deck Mix Now NEVER fail CORS!
+ */
+export function toCorsSafeDJAudioUrl(url: string): string {
+  const trimmed = (url || '').trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:')
+  ) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+      return trimmed;
+    }
+    if (parsed.protocol === 'https:' && PROXYABLE_AUDIO_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return `/api/djchancemix/stream?url=${encodeURIComponent(trimmed)}`;
+    }
+  } catch {
+    // Keep original URL if unparseable
+  }
+
+  return trimmed;
+}
+
 /**
  * Resolves a playable URL for any DJTrackSource (handles IndexedDB, local File objects, and catalog uploads).
+ * Automatically routes cross-origin Firebase Storage / CDN streams through `/api/djchancemix/stream`.
  */
 export async function resolveAuthorizedPlayableUrl(track: DJTrackSource): Promise<string> {
   // 1. User-imported local File (zero server upload, 100% private)
@@ -57,7 +100,7 @@ export async function resolveAuthorizedPlayableUrl(track: DJTrackSource): Promis
 
   // 3. Direct verified server upload or blob URL
   if (rawUrl.startsWith('blob:') || isVerifiedServerUpload(rawUrl)) {
-    return rawUrl;
+    return toCorsSafeDJAudioUrl(rawUrl);
   }
 
   // 4. Authentic catalog mapping / resilient fallback
@@ -67,19 +110,21 @@ export async function resolveAuthorizedPlayableUrl(track: DJTrackSource): Promis
     artistName: track.artistName,
     audioUrl: rawUrl,
   });
-  if (authentic) return authentic;
+  if (authentic) return toCorsSafeDJAudioUrl(authentic);
 
   if (rawUrl.startsWith('/audio/') || rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-    return rawUrl;
+    return toCorsSafeDJAudioUrl(rawUrl);
   }
 
-  return getResilientAudioFallback({
-    id: track.id,
-    title: track.title,
-    artistName: track.artistName,
-    genre: track.genre,
-    crateId: track.crateId,
-  });
+  return toCorsSafeDJAudioUrl(
+    getResilientAudioFallback({
+      id: track.id,
+      title: track.title,
+      artistName: track.artistName,
+      genre: track.genre,
+      crateId: track.crateId,
+    })
+  );
 }
 
 /**

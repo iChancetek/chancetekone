@@ -277,14 +277,15 @@ export class DualDeckMixerEngine {
    * Unlocks BOTH Deck A and Deck B HTMLAudioElements + AudioContext inside a user tap/click
    * so iOS Safari, Android Chrome, and Desktop browsers never block automated Track 2..N transitions!
    */
-  public unlockDecksInUserGesture() {
+  public unlockDecksInUserGesture(skipDeckId?: DeckId) {
     if (typeof window === 'undefined') return;
     this.ensureWebAudioGraph();
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      void this.audioCtx.resume().catch(() => {});
+      void this.audioCtx.resume().catch(() => { });
     }
 
     for (const id of ['A', 'B'] as DeckId[]) {
+      if (id === skipDeckId) continue;
       const ch = this.decks[id];
       if (ch.autoplayUnlocked) continue;
       if (!ch.audio.paused) {
@@ -302,12 +303,17 @@ export class DualDeckMixerEngine {
         const p = ch.audio.play();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            // Only pause if this deck wasn't just explicitly started for real playback
-            if (ch.status !== 'playing' && ch.status !== 'transitioning') {
+            // Never pause a deck that is actively playing or transitioning!
+            if (
+              ch.status !== 'playing' &&
+              ch.status !== 'transitioning' &&
+              !this.transitionInFlight &&
+              this.transitionPhase !== 'mixing'
+            ) {
               ch.audio.pause();
               try {
                 ch.audio.currentTime = 0;
-              } catch {}
+              } catch { }
             }
             ch.audio.muted = prevMuted;
             ch.autoplayUnlocked = true;
@@ -334,7 +340,7 @@ export class DualDeckMixerEngine {
         window.dispatchEvent(
           new CustomEvent('chancetek:dj-manual-mode', { detail: { active } })
         );
-      } catch {}
+      } catch { }
     }
   }
 
@@ -345,7 +351,7 @@ export class DualDeckMixerEngine {
     if (typeof window === 'undefined') return false;
     if (this.audioCtx && this.webAudioActive) {
       if (this.audioCtx.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => { });
       }
       return true;
     }
@@ -427,7 +433,7 @@ export class DualDeckMixerEngine {
       this.webAudioActive = true;
       this.applyDjFilter(this.djFilterAmount);
       if (this.audioCtx.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => { });
       }
       return true;
     } catch (err) {
@@ -652,11 +658,11 @@ export class DualDeckMixerEngine {
 
     try {
       ch.audio.currentTime = safePos;
-    } catch {}
+    } catch { }
 
     if (resumePlaying && ch.track) {
       ch.status = 'playing';
-      void ch.audio.play().catch(() => {});
+      void ch.audio.play().catch(() => { });
       this.startSchedulerLoop();
     } else if (ch.track) {
       ch.audio.pause();
@@ -740,7 +746,7 @@ export class DualDeckMixerEngine {
       ch.scratchPosSec = nextPos;
       try {
         ch.audio.currentTime = nextPos;
-      } catch {}
+      } catch { }
     }
 
     this.emitScratchTelemetry(ch);
@@ -837,7 +843,7 @@ export class DualDeckMixerEngine {
     } else {
       try {
         ch.audio.currentTime = clamped;
-      } catch {}
+      } catch { }
       ch.scratchPosSec = clamped;
     }
     // Visual platter snaps slightly to reflect physical tonearm drop
@@ -1158,7 +1164,7 @@ export class DualDeckMixerEngine {
         : Math.max(0, Math.min(1, ch.gainApplied * ch.volume * this.masterVolume * normScale));
       try {
         ch.audio.volume = effectiveVol;
-      } catch {}
+      } catch { }
     }
   }
 
@@ -1300,14 +1306,14 @@ export class DualDeckMixerEngine {
           typeof options.seekToSec === 'number'
             ? options.seekToSec
             : this.config.removeSilenceGaps &&
-                this.config.defaultMode !== 'original' &&
-                ch.analysis?.activeStartSec
+              this.config.defaultMode !== 'original' &&
+              ch.analysis?.activeStartSec
               ? ch.analysis.activeStartSec
               : 0;
         if (startOffset > 0.1) {
           try {
             ch.audio.currentTime = startOffset;
-          } catch {}
+          } catch { }
         }
 
         await ch.audio.play();
@@ -1546,11 +1552,20 @@ export class DualDeckMixerEngine {
   }
 
   public async triggerTransitionNow(): Promise<void> {
-    this.unlockDecksInUserGesture();
     const active = this.decks[this.activeDeckId];
-    const next = this.decks[this.getNextDeckId()];
+    const nextId = this.getNextDeckId();
+    const next = this.decks[nextId];
     if (!active.track || !next.track) return;
     if (this.transitionPhase === 'mixing' || this.transitionInFlight) return;
+
+    this.unlockDecksInUserGesture(nextId);
+
+    // If standby deck previously encountered a load blip, clear src so beginTransition reloads it cleanly
+    if (next.status === 'error' || next.audio.error) {
+      next.loadedSrc = '';
+      next.error = null;
+      next.status = 'ready';
+    }
 
     this.setManualScratchOverrideState(false);
     this.recomputeTransitionPlan();
@@ -1570,7 +1585,7 @@ export class DualDeckMixerEngine {
     try {
       this.ensureWebAudioGraph();
       if (this.audioCtx && this.audioCtx.state === 'suspended') {
-        await this.audioCtx.resume().catch(() => {});
+        await this.audioCtx.resume().catch(() => { });
       }
 
       const plan = this.activePlan || this.recomputeTransitionPlan();
@@ -1592,10 +1607,10 @@ export class DualDeckMixerEngine {
       this.manualCrossfaderOverride = false;
 
       if (active.audio.paused && !active.scratchActive) {
-        await active.audio.play().catch(() => {});
+        await active.audio.play().catch(() => { });
       }
 
-      if (!next.loadedSrc) {
+      if (!next.loadedSrc || next.audio.error) {
         const playableUrl = await resolveAuthorizedPlayableUrl(next.track);
         next.audio.src = playableUrl;
         next.audio.load();
@@ -1623,17 +1638,17 @@ export class DualDeckMixerEngine {
       this.applyNormalizationToDeck(next);
       this.applyDeckGainAndEq(next, 0.001, effectivePlan.eqSweepEnabled ? -10 : 0);
 
-      // Start playback FIRST (some mobile browsers reject currentTime seeks before play/metadata)
+      // Ensure deck is unmuted and mark transitioning BEFORE awaiting play() so nothing can pause it
+      next.audio.muted = false;
+      next.status = 'transitioning';
+      active.status = 'transitioning';
       await next.audio.play();
       next.autoplayUnlocked = true;
       if (cueStart > 0.15) {
         try {
           next.audio.currentTime = Math.max(0, cueStart);
-        } catch {}
+        } catch { }
       }
-
-      active.status = 'transitioning';
-      next.status = 'transitioning';
       this.consecutiveErrorSkips = 0;
       this.startSchedulerLoop();
       this.startScratchLoop();
@@ -1741,7 +1756,7 @@ export class DualDeckMixerEngine {
     }
 
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      await this.audioCtx.resume().catch(() => {});
+      await this.audioCtx.resume().catch(() => { });
     }
 
     oldActive.audio.pause();
@@ -1761,27 +1776,29 @@ export class DualDeckMixerEngine {
         newActive.audio.src = url;
         newActive.audio.load();
         newActive.loadedSrc = url;
-      } catch {}
+      } catch { }
     }
 
     newActive.audio.playbackRate = 1.0;
+    newActive.audio.muted = false;
     this.applyNormalizationToDeck(newActive);
     this.applyDeckGainAndEq(newActive, 1, 0);
 
     let playedOnNewDeck = false;
     try {
+      newActive.status = 'playing';
       await newActive.audio.play();
       newActive.autoplayUnlocked = true;
       const startSeek =
         this.config.removeSilenceGaps &&
-        this.config.defaultMode !== 'original' &&
-        newActive.analysis?.activeStartSec
+          this.config.defaultMode !== 'original' &&
+          newActive.analysis?.activeStartSec
           ? newActive.analysis.activeStartSec
           : 0;
       if (startSeek > 0.15) {
         try {
           newActive.audio.currentTime = startSeek;
-        } catch {}
+        } catch { }
       }
       playedOnNewDeck = true;
     } catch (playErr) {
@@ -2078,7 +2095,7 @@ export class DualDeckMixerEngine {
       active.autoplayUnlocked = true;
       active.status = this.transitionPhase === 'mixing' ? 'transitioning' : 'playing';
       if (this.transitionPhase === 'mixing' && next.track) {
-        await next.audio.play().catch(() => {});
+        await next.audio.play().catch(() => { });
         next.status = 'transitioning';
       }
       this.startSchedulerLoop();
@@ -2122,7 +2139,7 @@ export class DualDeckMixerEngine {
     } else {
       try {
         ch.audio.currentTime = clamped;
-      } catch {}
+      } catch { }
       ch.scratchPosSec = clamped;
     }
     this.emit();
@@ -2190,10 +2207,10 @@ export class DualDeckMixerEngine {
     this.applyDeckGainAndEq(this.decks.B, gainB, this.decks.B.bassEqDb);
 
     if (clamped > 0.08 && this.decks.B.track && this.decks.B.audio.paused && !this.decks.B.scratchActive && !this.decks.A.audio.paused) {
-      void this.decks.B.audio.play().catch(() => {});
+      void this.decks.B.audio.play().catch(() => { });
       this.decks.B.status = 'playing';
     } else if (clamped < 0.92 && this.decks.A.track && this.decks.A.audio.paused && !this.decks.A.scratchActive && !this.decks.B.audio.paused) {
-      void this.decks.A.audio.play().catch(() => {});
+      void this.decks.A.audio.play().catch(() => { });
       this.decks.A.status = 'playing';
     }
 
