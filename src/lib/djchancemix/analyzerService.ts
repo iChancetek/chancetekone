@@ -17,6 +17,7 @@ import {
 } from '@/types/djchancemix';
 import { analyzeMonoPcm, audioBufferToMonoPcm } from './dsp/analyzePcm';
 import { hashAudioReference, resolveAuthorizedPlayableUrl } from './audioSourceProvider';
+import { isMobileOrConstrainedDevice } from './scratch/scratchAudioEngine';
 import { reportClientAiMetric } from '@/lib/telemetry/wyresClient';
 
 const IDB_NAME = 'djchancemix_analysis_v1';
@@ -246,6 +247,17 @@ export class TrackAnalyzerService {
       }
 
       // 3. Decode actual audio bytes into PCM via Web Audio API
+      // CRITICAL MOBILE STABILITY GUARD:
+      // Mobile Safari / Android WebViews OOM-crash if full-track MP3s are decoded simultaneously
+      // for background analysis while dual-deck Web Audio playback & scratching are active!
+      // On mobile/constrained devices, rely on IndexedDB & Server Shared Cache first and fall back
+      // cleanly to lightweight metadata analysis instead of spiking +150 MB RAM with a second AudioContext.
+      if (isMobileOrConstrainedDevice() && !options?.forceReanalyze) {
+        const fb = buildFallbackAnalysis(track, urlHash);
+        memoryCache.set(track.id, fb);
+        return fb;
+      }
+
       try {
         const audioCtx = getDecodeAudioContext();
         if (!audioCtx) {
@@ -256,6 +268,11 @@ export class TrackAnalyzerService {
 
         let arrayBuffer: ArrayBuffer;
         if (track.sourceType === 'local-file' && track.localFile) {
+          if (track.localFile.size > 35 * 1024 * 1024) {
+            const fb = buildFallbackAnalysis(track, urlHash);
+            memoryCache.set(track.id, fb);
+            return fb;
+          }
           arrayBuffer = await track.localFile.arrayBuffer();
         } else {
           const res = await fetch(resolvedUrl, { mode: 'cors' });
@@ -265,8 +282,8 @@ export class TrackAnalyzerService {
           arrayBuffer = await res.arrayBuffer();
         }
 
-        // Copy buffer before decodeAudioData because Web Audio detaches the transferred buffer
-        const decoded = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+        // Decode directly without doubling ArrayBuffer via .slice(0)
+        const decoded = await audioCtx.decodeAudioData(arrayBuffer);
         const monoPcm = audioBufferToMonoPcm(decoded);
 
         const analysis = await analyzeMonoPcm(monoPcm, decoded.sampleRate, {

@@ -60,6 +60,7 @@ import {
 } from '@/lib/djchancemix/transitionIntelligence';
 import { evaluateCamelotCompatibility } from '@/lib/djchancemix/dsp/keyDetector';
 import { getSharedDJMixerEngine } from '@/lib/djchancemix/dualDeckEngine';
+import { isMobileOrConstrainedDevice } from '@/lib/djchancemix/scratch/scratchAudioEngine';
 import { DJChanceMixConfigService } from '@/lib/djchancemix/configService';
 import { CreatePlaylistModal } from '@/components/playlist/CreatePlaylistModal';
 import { EditPlaylistModal } from '@/components/playlist/EditPlaylistModal';
@@ -362,11 +363,14 @@ export const DJChanceMixStudio: React.FC = () => {
     };
   }, [pauseGlobalPlayer, resolveUpcomingTrack]);
 
-  // Background lookahead analyzer: gently pre-analyzes up to 6 tracks ahead so transitions stay seamless
+  // Background lookahead analyzer:
+  // On mobile/constrained devices, skip eager multi-track PCM decoding (prevents iOS/Android OOM crashes;
+  // Deck A/B still load instant cached server/IndexedDB analyses on demand).
+  // On desktop, gently pre-analyze up to 2 tracks ahead.
   useEffect(() => {
-    if (queue.length === 0) return;
+    if (queue.length === 0 || isMobileOrConstrainedDevice()) return;
     let cancelled = false;
-    const windowTracks = queue.slice(Math.max(0, currentIndex), Math.min(queue.length, currentIndex + 6));
+    const windowTracks = queue.slice(Math.max(0, currentIndex), Math.min(queue.length, currentIndex + 2));
 
     (async () => {
       for (const track of windowTracks) {
@@ -1021,6 +1025,30 @@ export const DJChanceMixStudio: React.FC = () => {
     return Array.from(map.values());
   }, [queue, catalogTracks]);
 
+  const handleOpenCreatePlaylistModal = useCallback(() => setShowCreatePlaylistModal(true), []);
+  const handleOpenEditPlaylistModal = useCallback(
+    (tab: 'songs' | 'view' | 'details') => setEditModalState({ open: true, tab }),
+    []
+  );
+  const handleMixPlaylistNowSafe = useCallback(
+    (plId: string | null) => {
+      void handleMixPlaylistNow(plId);
+    },
+    [handleMixPlaylistNow]
+  );
+  const handlePlayTrackAtSafe = useCallback(
+    (idx: number) => {
+      void handlePlayTrackAt(idx);
+    },
+    [handlePlayTrackAt]
+  );
+  const handleManualLoadToDeckSafe = useCallback(
+    (deckId: DeckId, track: DJTrackSource) => {
+      void handleManualLoadToDeck(deckId, track);
+    },
+    [handleManualLoadToDeck]
+  );
+
   const activeDeck = snapshot.decks[snapshot.activeDeck];
   const nextDeck = snapshot.decks[snapshot.nextDeck];
   const activePlan = snapshot.activeTransitionPlan;
@@ -1591,14 +1619,14 @@ export const DJChanceMixStudio: React.FC = () => {
         config={config}
         catalogTracks={catalogTracks}
         onSelectPlaylist={handleSelectPlaylist}
-        onMixPlaylistNow={(plId) => void handleMixPlaylistNow(plId)}
+        onMixPlaylistNow={handleMixPlaylistNowSafe}
         onSelectAllCatalog={handleSelectAllCatalog}
         onTogglePlaylistAutoMix={handleTogglePlaylistAutoMix}
-        onOpenCreatePlaylistModal={() => setShowCreatePlaylistModal(true)}
-        onOpenEditPlaylistModal={(tab) => setEditModalState({ open: true, tab })}
+        onOpenCreatePlaylistModal={handleOpenCreatePlaylistModal}
+        onOpenEditPlaylistModal={handleOpenEditPlaylistModal}
         onOptimizeDjFlow={handleOptimizeDjFlow}
-        onPlayTrackAt={(idx) => void handlePlayTrackAt(idx)}
-        onManualLoadToDeck={(deckId, track) => void handleManualLoadToDeck(deckId, track)}
+        onPlayTrackAt={handlePlayTrackAtSafe}
+        onManualLoadToDeck={handleManualLoadToDeckSafe}
         onCueNextTrack={handleCueNextTrack}
         onMoveTrack={handleMoveTrack}
         onReorderQueue={handleReorderQueue}

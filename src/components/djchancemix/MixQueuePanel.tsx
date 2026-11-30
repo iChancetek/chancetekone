@@ -65,7 +65,7 @@ interface MixQueuePanelProps {
   importNotice: string | null;
 }
 
-export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
+const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
   playlists,
   activePlaylistId,
   activePlaylistName,
@@ -612,3 +612,6 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
     </section>
   );
 };
+
+export const MixQueuePanel = React.memo(MixQueuePanelInner);
+MixQueuePanel.displayName = 'MixQueuePanel';

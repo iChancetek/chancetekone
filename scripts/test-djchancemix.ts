@@ -28,6 +28,7 @@ import {
   VINYL_NOMINAL_RAD_PER_SEC,
 } from '../src/lib/djchancemix/scratch/vinylPhysics';
 import { buildDiverseStudioMix, toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
+import { compactAudioBufferForScratch } from '../src/lib/djchancemix/scratch/scratchAudioEngine';
 import { computeEchoDelaySec, DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
 
 const SR = 22050;
@@ -414,7 +415,7 @@ async function runTests() {
     assert.equal(settled, true, 'Vinyl inertia coast should smoothly recover to normal 1.0x playback');
   });
 
-  await check('All DJ Scratch Techniques generate authentic bidirectional velocities & fader cuts', () => {
+  await check('All DJ Scratch Techniques loop continuously until released & generate authentic bidirectional velocities/cuts', () => {
     const techs = [
       'baby',
       'forward',
@@ -428,19 +429,20 @@ async function runTests() {
     ] as const;
     for (const tech of techs) {
       let sawReverse = false;
+      let sawForward = false;
       let sawGateCut = false;
-      let completed = false;
-      for (let t = 0; t <= 2.2; t += 0.03) {
-        const f = evaluateScratchTechniqueFrame(tech, t, 1.0);
+      // Continuous latch mode (default): MUST keep performing past 6.0s without stopping!
+      for (let t = 0.02; t <= 6.0; t += 0.04) {
+        const f = evaluateScratchTechniqueFrame(tech, t, 1.0, true);
+        assert.equal(f.done, false, `Technique ${tech} must continue performing continuously at t=${t.toFixed(2)}s until released`);
         if (f.velocity < -0.2) sawReverse = true;
+        if (f.velocity > 0.2) sawForward = true;
         if (f.faderGate < 0.5) sawGateCut = true;
-        if (f.done) {
-          completed = true;
-          break;
-        }
       }
       assert.equal(sawReverse, true, `Technique ${tech} must include genuine reverse audio motion`);
-      assert.equal(completed, true, `Technique ${tech} must complete cleanly`);
+      if (!tech.startsWith('backspin')) {
+        assert.equal(sawForward, true, `Technique ${tech} must include genuine forward audio motion`);
+      }
       if (tech === 'chirp' || tech === 'transform' || tech === 'flare' || tech === 'forward' || tech === 'backward') {
         assert.equal(sawGateCut, true, `Technique ${tech} must apply fader-gate cuts`);
       }
@@ -486,6 +488,35 @@ async function runTests() {
     assert.equal(computeEchoDelaySec(120, '1/1'), 0.5);
     // Clamps safely for extreme BPMs
     assert.ok(computeEchoDelaySec(30, '1/1') <= 1.9 && computeEchoDelaySec(30, '1/1') >= 0.06);
+  });
+
+  await check('Mobile-safe compact 16-bit scratch PCM cuts RAM by >85% while preserving waveform amplitude', () => {
+    const srcRate = 48000;
+    const durSec = 4;
+    const ch0 = new Float32Array(srcRate * durSec);
+    const ch1 = new Float32Array(srcRate * durSec);
+    for (let i = 0; i < ch0.length; i++) {
+      const s = Math.sin((2 * Math.PI * 440 * i) / srcRate) * 0.8;
+      ch0[i] = s;
+      ch1[i] = s;
+    }
+    const mockBuf = {
+      sampleRate: srcRate,
+      duration: durSec,
+      length: ch0.length,
+      numberOfChannels: 2,
+      getChannelData: (c: number) => (c === 0 ? ch0 : ch1),
+    } as unknown as AudioBuffer;
+
+    const rawBytes = ch0.byteLength + ch1.byteLength;
+    const compact = compactAudioBufferForScratch(mockBuf, { targetSampleRate: 22050, mono: true });
+    assert.equal(compact.right, null, 'Mobile mono compact buffer must omit duplicate right channel');
+    assert.ok(compact.left.byteLength < rawBytes * 0.14, `Expected >85% RAM reduction, got ${compact.left.byteLength} vs ${rawBytes}`);
+    let peak = 0;
+    for (let i = 0; i < compact.left.length; i++) {
+      peak = Math.max(peak, Math.abs(compact.left[i]) / 32768);
+    }
+    assert.ok(peak > 0.75 && peak <= 0.85, `Expected preserved ~0.8 amplitude, got ${peak}`);
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);

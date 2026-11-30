@@ -15,6 +15,7 @@ class DJScratchProcessor extends AudioWorkletProcessor {
     super();
     this.left = null;
     this.right = null;
+    this.isInt16 = false;
     this.bufferLength = 0;
     this.bufferSampleRate = sampleRate;
     this.rateRatio = 1.0;
@@ -50,8 +51,15 @@ class DJScratchProcessor extends AudioWorkletProcessor {
 
     switch (msg.type) {
       case 'load-buffer': {
-        this.left = msg.left instanceof Float32Array ? msg.left : null;
-        this.right = msg.right instanceof Float32Array ? msg.right : this.left;
+        const isI16 = msg.left instanceof Int16Array;
+        const isF32 = msg.left instanceof Float32Array;
+        this.isInt16 = isI16;
+        this.left = isI16 || isF32 ? msg.left : null;
+        if (isI16) {
+          this.right = msg.right instanceof Int16Array ? msg.right : this.left;
+        } else {
+          this.right = msg.right instanceof Float32Array ? msg.right : this.left;
+        }
         this.bufferLength = this.left ? this.left.length : 0;
         this.bufferSampleRate = msg.sampleRate || sampleRate;
         this.rateRatio = this.bufferSampleRate / sampleRate;
@@ -67,6 +75,7 @@ class DJScratchProcessor extends AudioWorkletProcessor {
       case 'clear-buffer': {
         this.left = null;
         this.right = null;
+        this.isInt16 = false;
         this.bufferLength = 0;
         this.active = false;
         this.targetActiveGain = 0;
@@ -129,6 +138,7 @@ class DJScratchProcessor extends AudioWorkletProcessor {
 
   /**
    * 4-point Hermite cubic interpolation at fractional sample index `idx`.
+   * Supports both 32-bit Float32Array and ultra-compact 16-bit Int16Array PCM (75% less mobile RAM!).
    */
   sampleCubic(buf, idx) {
     const len = this.bufferLength;
@@ -138,10 +148,11 @@ class DJScratchProcessor extends AudioWorkletProcessor {
     const i2 = i1 + 1 < len ? i1 + 1 : len - 1;
     const i3 = i1 + 2 < len ? i1 + 2 : len - 1;
 
-    const y0 = buf[i0];
-    const y1 = buf[i1];
-    const y2 = buf[i2];
-    const y3 = buf[i3];
+    const scale = this.isInt16 ? 1 / 32768 : 1;
+    const y0 = buf[i0] * scale;
+    const y1 = buf[i1] * scale;
+    const y2 = buf[i2] * scale;
+    const y3 = buf[i3] * scale;
 
     const c0 = y1;
     const c1 = 0.5 * (y2 - y0);

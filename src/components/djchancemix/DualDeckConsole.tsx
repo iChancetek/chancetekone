@@ -391,11 +391,13 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
           </button>
         </div>
 
-        {/* Real-Audio DJ Scratch Technique Pads (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Backspins, Stop) */}
+        {/* Real-Audio DJ Scratch Technique Pads (Press to latch ON continuously · Press again to release) */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-wider text-neutral-500">
             <span>Scratch Techniques · {SCRATCH_MODE_PRESETS[scratchSettings.skillMode].label}</span>
-            <span>Real Audio DSP</span>
+            <span className={deck.scratch.activeTechnique ? accentText : 'text-neutral-400'}>
+              {deck.scratch.activeTechnique ? 'ACTIVE · Tap again to release' : 'Tap to Latch · Tap Again to Release'}
+            </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {visibleTechniques
@@ -408,14 +410,21 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
                     type="button"
                     disabled={!deck.track}
                     onClick={() => onTriggerTechnique(deckId, tech.id)}
-                    title={tech.description}
-                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold border transition-all active:scale-95 disabled:opacity-35 cursor-pointer ${
+                    title={
                       isRunning
-                        ? 'bg-brand-gold text-black border-brand-gold shadow-[0_0_14px_rgba(245,195,68,0.5)]'
+                        ? `${tech.label} is running — press again to release`
+                        : `${tech.description} Press to start continuously; press again to release.`
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold border transition-all active:scale-95 disabled:opacity-35 cursor-pointer flex items-center gap-1.5 ${
+                      isRunning
+                        ? 'bg-brand-gold text-black border-brand-gold shadow-[0_0_16px_rgba(245,195,68,0.65)] ring-1 ring-white/50'
                         : 'bg-white/[0.04] hover:bg-brand-purple/25 border-white/10 hover:border-brand-gold/45 text-neutral-200 hover:text-white'
                     }`}
                   >
-                    {tech.shortLabel}
+                    {isRunning && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-black animate-ping shrink-0" />
+                    )}
+                    <span>{tech.shortLabel}</span>
                   </button>
                 );
               })}

@@ -359,29 +359,35 @@ export const SCRATCH_TECHNIQUES: ScratchTechniqueMeta[] = [
 /**
  * Evaluates real-time velocity + fader-gate automation for any of the performed DJ scratch techniques.
  * Manipulates ACTUAL PCM audio in the AudioWorklet (never prerecorded scratch samples!).
+ *
+ * By default (`continuous = true`), every performance technique (Baby, Forward, Backward, Chirp,
+ * Transform, Flare, Drag, Short Backspin, Long Backspin) loops seamlessly until the DJ presses
+ * the button again to release it!
  */
 export function evaluateScratchTechniqueFrame(
   technique: ScratchTechniqueId,
   elapsedSec: number,
-  speedMultiplier = 1.0
+  speedMultiplier = 1.0,
+  continuous = true
 ): TechniqueFrame {
   const spd = Math.max(0.5, Math.min(2.0, speedMultiplier));
-  const t = elapsedSec * spd;
+  const t = Math.max(0, elapsedSec * spd);
 
   switch (technique) {
     case 'baby': {
-      // 2 full rhythmic forward-backward cycles (open fader throughout)
+      // Rhythmic forward-backward sine push-pull (open fader throughout, 0 net drift)
       const dur = 0.9;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
-      const phase = (t / dur) * Math.PI * 4;
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      const ct = t % dur;
+      const phase = (ct / dur) * Math.PI * 4;
       const vel = Math.sin(phase) * 2.1;
       return { velocity: vel, faderGate: 1.0, done: false };
     }
 
     case 'forward': {
-      // Forward push (fader OPEN) -> rapid silent rewind (fader CLOSED) x2
+      // Forward push (fader OPEN) -> rapid silent rewind (fader CLOSED), 0 net drift
       const dur = 0.76;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
       const cycle = (t % 0.38) / 0.38;
       if (cycle < 0.58) {
         return { velocity: 1.85, faderGate: 1.0, done: false };
@@ -390,9 +396,9 @@ export function evaluateScratchTechniqueFrame(
     }
 
     case 'backward': {
-      // Silent forward setup (fader CLOSED) -> expressive reverse pull (fader OPEN) x2
+      // Silent forward setup (fader CLOSED) -> expressive reverse pull (fader OPEN), 0 net drift
       const dur = 0.76;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
       const cycle = (t % 0.38) / 0.38;
       if (cycle < 0.42) {
         return { velocity: 2.35, faderGate: 0.0, done: false };
@@ -401,9 +407,9 @@ export function evaluateScratchTechniqueFrame(
     }
 
     case 'chirp': {
-      // Fast forward push closing fader RIGHT at peak, reopening RIGHT on reverse snap
+      // Fast forward push closing fader RIGHT at peak, reopening RIGHT on reverse snap, 0 net drift
       const dur = 0.64;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
       const cycle = (t % 0.32) / 0.32;
       if (cycle < 0.36) {
         return { velocity: 2.4, faderGate: 1.0, done: false };
@@ -417,48 +423,53 @@ export function evaluateScratchTechniqueFrame(
     }
 
     case 'transform': {
-      // Smooth forward then backward vinyl drag sliced by 4 staccato fader-gate taps
+      // Smooth forward then backward vinyl drag sliced by staccato fader-gate taps, 0 net drift
       const dur = 0.96;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
-      const half = t < dur * 0.5;
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      const ct = t % dur;
+      const half = ct < dur * 0.5;
       const vel = half ? 1.35 : -1.35;
-      const chopSlot = Math.floor((t / dur) * 12);
+      const chopSlot = Math.floor((ct / dur) * 12);
       const gate = chopSlot % 2 === 0 ? 1.0 : 0.0;
       return { velocity: vel, faderGate: gate, done: false };
     }
 
     case 'flare': {
-      // Open-fader start with razor-fast mid-stroke 1-click cuts on forward AND reverse (creates 4 notes per cycle)
+      // Open-fader start with razor-fast mid-stroke 1-click cuts on forward AND reverse, 0 net drift
       const dur = 0.84;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
       const cycle = (t % 0.42) / 0.42;
       const vel = cycle < 0.5 ? 2.0 : -2.0;
-      // Mid-stroke micro-click cuts at 22%-28% and 72%-78%
+      // Mid-stroke micro-click cuts at 21%-29% and 71%-79%
       const inClick1 = cycle >= 0.21 && cycle <= 0.29;
       const inClick2 = cycle >= 0.71 && cycle <= 0.79;
       return { velocity: vel, faderGate: inClick1 || inClick2 ? 0.0 : 1.0, done: false };
     }
 
     case 'drag': {
-      // Deep, slow pitch-dropped vinyl drag forward & backward
+      // Deep, slow pitch-dropped vinyl drag forward & backward, balanced 0 net drift
       const dur = 1.24;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
-      const p = t / dur;
-      const vel = p < 0.5 ? 0.42 : -0.46;
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      const p = (t % dur) / dur;
+      const vel = p < 0.5 ? 0.44 : -0.44;
       return { velocity: vel, faderGate: 1.0, done: false };
     }
 
     case 'backspin-short': {
+      // Continuous punchy reverse vinyl whip pulses until released
       const dur = 0.62;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
-      const vel = -4.6 * Math.exp(-2.6 * t);
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      const ct = t % dur;
+      const vel = -4.6 * Math.exp(-2.1 * ct);
       return { velocity: vel, faderGate: 1.0, done: false };
     }
 
     case 'backspin-long': {
-      const dur = 1.55;
-      if (t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
-      const vel = -8.2 * Math.exp(-1.55 * t);
+      // Continuous dramatic high-speed club rewind spin-back until released
+      const dur = 1.45;
+      if (!continuous && t >= dur) return { velocity: 1.0, faderGate: 1, done: true };
+      const ct = t % dur;
+      const vel = -7.8 * Math.exp(-1.25 * ct);
       return { velocity: vel, faderGate: 1.0, done: false };
     }
 

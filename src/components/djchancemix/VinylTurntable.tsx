@@ -29,9 +29,7 @@ interface VinylTurntableProps {
   onTouchEnd: (releaseAngularVelRadPerSec: number) => void;
 }
 
-const STROBE_DOTS = Array.from({ length: 36 }, (_, i) => i * 10);
-
-export const VinylTurntable: React.FC<VinylTurntableProps> = ({
+const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
   deckId,
   deck,
   isActive,
@@ -56,11 +54,42 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
   const prevAngleRef = useRef<number>(0);
   const prevMoveTimeRef = useRef<number>(0);
   const smoothedVelRef = useRef<number>(0);
+  const isRotatingViewportRef = useRef<boolean>(false);
 
   const [fingerOverlay, setFingerOverlay] = useState<{ x: number; y: number } | null>(null);
   const [liveDirection, setLiveDirection] = useState<'forward' | 'backward' | 'stopped'>(
     deck.scratch.direction
   );
+
+  // Rotation & Viewport Stability Guard:
+  // Cancels any stuck pointer touch and briefly suspends 60fps DOM rotation transforms
+  // during portrait <-> landscape transitions so mobile WebKit never crashes its compositor.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleViewportShift = () => {
+      isRotatingViewportRef.current = true;
+      if (activePointerIdRef.current !== null) {
+        activePointerIdRef.current = null;
+        smoothedVelRef.current = 0;
+        setFingerOverlay(null);
+        try {
+          onTouchEnd(0);
+        } catch {}
+      }
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        isRotatingViewportRef.current = false;
+      }, 220);
+    };
+    window.addEventListener('orientationchange', handleViewportShift);
+    window.addEventListener('resize', handleViewportShift);
+    return () => {
+      if (settleTimer) clearTimeout(settleTimer);
+      window.removeEventListener('orientationchange', handleViewportShift);
+      window.removeEventListener('resize', handleViewportShift);
+    };
+  }, [onTouchEnd]);
 
   // Subscribe to 60fps zero-rerender DOM platter telemetry directly from DualDeckMixerEngine.
   // IMPORTANT: Only mutate CSS transform on platterRef and textContent on the childless
@@ -68,13 +97,16 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
   useEffect(() => {
     const engine = getSharedDJMixerEngine();
     const applyTelemetry = (angleRad: number, velocity: number, dir: 'forward' | 'backward' | 'stopped') => {
+      if (isRotatingViewportRef.current) return;
+      const safeAngle = Number.isFinite(angleRad) ? angleRad : 0;
+      const safeVel = Number.isFinite(velocity) ? velocity : 0;
       if (platterRef.current) {
-        const deg = (angleRad * 180) / Math.PI;
-        platterRef.current.style.transform = `rotate(${deg.toFixed(2)}deg)`;
+        const deg = (safeAngle * 180) / Math.PI;
+        platterRef.current.style.transform = `rotate(${deg.toFixed(1)}deg)`;
       }
       if (velocityBadgeRef.current) {
-        const sign = velocity > 0.02 ? '+' : '';
-        velocityBadgeRef.current.textContent = `${sign}${velocity.toFixed(2)}x`;
+        const sign = safeVel > 0.02 ? '+' : '';
+        velocityBadgeRef.current.textContent = `${sign}${safeVel.toFixed(2)}x`;
       }
       setLiveDirection((prev) => (prev === dir ? prev : dir));
     };
@@ -94,12 +126,14 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
     const el = containerRef.current;
     if (!el) return null;
     const rect = el.getBoundingClientRect();
+    if (rect.width < 12 || rect.height < 12) return null;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const dx = clientX - cx;
     const dy = clientY - cy;
     // Screen coordinates: Y points downward, so atan2(dy, dx) increases CLOCKWISE!
     const angle = Math.atan2(dy, dx);
+    if (!Number.isFinite(angle)) return null;
     return {
       angle,
       localX: clientX - rect.left,
@@ -311,23 +345,10 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
         >
           {/* Outer Aluminum Strobe Bezel */}
           <div className="absolute inset-0 rounded-full bg-gradient-to-br from-neutral-700 via-neutral-900 to-black p-[7px] border border-white/15">
-            {/* Strobe Rim Dots */}
-            {STROBE_DOTS.map((deg) => (
-              <span
-                key={deg}
-                className="pointer-events-none absolute top-1/2 left-1/2 w-[3px] h-[3px] rounded-full bg-white/35"
-                style={{
-                  transform: `rotate(${deg}deg) translateY(-${104}px)`,
-                  transformOrigin: '0 0',
-                  display: 'none',
-                }}
-              />
-            ))}
-
             {/* Rotating 12-Inch Vinyl Platter (mutated directly at 60fps via platterRef!) */}
             <div
               ref={platterRef}
-              className="relative w-full h-full rounded-full overflow-hidden bg-[#09090d] will-change-transform"
+              className="relative w-full h-full rounded-full overflow-hidden bg-[#09090d]"
               style={{
                 backgroundImage:
                   'repeating-radial-gradient(circle at center, rgba(255,255,255,0.045) 0px, rgba(255,255,255,0.045) 1px, transparent 1.5px, transparent 4px)',
@@ -432,7 +453,7 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
 
           {/* Touch Scratch Prompt Pill when loaded & idle */}
           {deck.track && !isTouching && (
-            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/75 border border-white/15 text-[9px] font-bold uppercase tracking-wider text-neutral-300 backdrop-blur-sm">
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[9px] font-bold uppercase tracking-wider text-neutral-300">
               Touch Vinyl to Scratch
             </div>
           )}
@@ -441,4 +462,7 @@ export const VinylTurntable: React.FC<VinylTurntableProps> = ({
     </div>
   );
 };
+
+export const VinylTurntable = React.memo(VinylTurntableInner);
+VinylTurntable.displayName = 'VinylTurntable';
 

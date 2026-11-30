@@ -60,6 +60,7 @@ import {
   DeckScratchProcessorNode,
   decodeTrackAudioBuffer,
   getCachedDeckAudioBuffer,
+  isMobileOrConstrainedDevice,
   ScratchEngineKind,
 } from './scratch/scratchAudioEngine';
 
@@ -85,6 +86,7 @@ interface ActiveTechniqueState {
   id: ScratchTechniqueId;
   startedAtMs: number;
   wasPlayingBefore: boolean;
+  anchorPosSec: number;
 }
 
 interface DeckChannel {
@@ -597,6 +599,26 @@ export class DualDeckMixerEngine {
     if (!decoded || ch.track?.id !== track.id) return;
     ch.scratchNode.loadAudioBuffer(track.id, decoded);
     ch.bufferReady = true;
+
+    // If the user already latched a scratch technique / Reverse / Brake while decoding was finishing,
+    // immediately engage real-time AudioWorklet scratch playback so audio kicks in seamlessly!
+    if (ch.activeTechnique || ch.physics.reversePlayback || ch.physics.braking) {
+      const livePos = Number.isFinite(ch.audio.currentTime) && ch.audio.currentTime > 0
+        ? ch.audio.currentTime
+        : ch.scratchPosSec;
+      if (!ch.audio.paused) {
+        ch.audio.pause();
+      }
+      ch.scratchActive = true;
+      ch.scratchPosSec = livePos;
+      ch.scratchNode.engage(
+        livePos,
+        ch.physics.reversePlayback ? -1.0 : ch.physics.velocity || 0,
+        ch.faderGateOpen ? 1.0 : 0.0
+      );
+      ch.status = 'playing';
+      this.startScratchLoop();
+    }
     this.emit();
   }
 
@@ -1065,18 +1087,56 @@ export class DualDeckMixerEngine {
       };
     }
 
-    // All expressive bidirectional scratch techniques (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Short/Long Backspin)
-    const wasPlaying = !ch.audio.paused || ch.scratchActive;
+    // All continuous-latch bidirectional scratch techniques (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Short/Long Backspin)
+    // Pressing an already-active technique RELEASES it cleanly back to normal playback!
+    if (ch.activeTechnique && ch.activeTechnique.id === technique) {
+      const resumePlay = ch.activeTechnique.wasPlayingBefore;
+      ch.activeTechnique = null;
+      ch.faderGateOpen = true;
+      if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+        ch.scratchNode.updateControl({ rate: resumePlay ? 1.0 : 0, gate: 1.0 });
+      }
+      this.handOffScratchToNormalPlayback(ch, resumePlay);
+      this.emitScratchTelemetry(ch);
+      return {
+        ok: true,
+        message: `Deck ${deckId}: released ${technique.replace(/-/g, ' ')} — normal playback restored.`,
+      };
+    }
+
+    // Preserve original play state when switching straight from one active technique to another
+    const wasPlaying = ch.activeTechnique
+      ? ch.activeTechnique.wasPlayingBefore
+      : !ch.audio.paused || ch.scratchActive;
     ch.physics.braking = null;
     ch.physics.backspin = null;
     ch.physics.reversePlayback = false;
 
     const workletOk = this.engageScratchAudio(ch, 0, 1.0);
     ch.wasPlayingBeforeScratch = wasPlaying;
+
+    const dur =
+      Number.isFinite(ch.audio.duration) && ch.audio.duration > 1
+        ? ch.audio.duration
+        : ch.scratchNode?.getDurationSec() || ch.analysis?.duration || ch.track.duration || 60;
+    const rawPos = ch.scratchActive ? ch.scratchPosSec : ch.audio.currentTime || 0;
+    // Keep anchor slightly away from exact 0.00s boundary so instant backward pulls / backspins always hit real groove audio!
+    const anchorPosSec =
+      technique === 'backspin-short' || technique === 'backspin-long'
+        ? Math.min(Math.max(rawPos, Math.min(4.0, dur * 0.5)), Math.max(0.5, dur - 0.5))
+        : Math.min(Math.max(rawPos, Math.min(0.6, dur * 0.25)), Math.max(0.5, dur - 0.5));
+    if (anchorPosSec !== rawPos) {
+      ch.scratchPosSec = anchorPosSec;
+      if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
+        ch.scratchNode.updateControl({ positionSec: anchorPosSec });
+      }
+    }
+
     ch.activeTechnique = {
       id: technique,
       startedAtMs: performance.now(),
       wasPlayingBefore: wasPlaying,
+      anchorPosSec,
     };
     this.startScratchLoop();
     this.emit();
@@ -1084,8 +1144,8 @@ export class DualDeckMixerEngine {
     return {
       ok: true,
       message: workletOk
-        ? `Deck ${deckId}: ${technique.replace(/-/g, ' ')} live!`
-        : `Deck ${deckId}: decoding audio for full AudioWorklet ${technique.replace(/-/g, ' ')}...`,
+        ? `Deck ${deckId}: ${technique.replace(/-/g, ' ')} ACTIVE — press again to release.`
+        : `Deck ${deckId}: engaging ${technique.replace(/-/g, ' ')} — press again to release.`,
     };
   }
 
@@ -1106,13 +1166,15 @@ export class DualDeckMixerEngine {
         const ch = this.decks[id];
         if (!ch.track) continue;
 
-        // 1. Active choreographed real-audio technique (Baby, Chirp, Transform, Flare, Backspin, etc.)
+        // 1. Active latched real-audio technique (Baby, Forward, Backward, Chirp, Transform, Flare, Drag, Backspins)
+        // Loops continuously until the user presses the pad again to release!
         if (ch.activeTechnique) {
           const elapsedSec = (now - ch.activeTechnique.startedAtMs) / 1000;
           const frame = evaluateScratchTechniqueFrame(
             ch.activeTechnique.id,
             elapsedSec,
-            this.scratchSettings.scratchSpeed
+            this.scratchSettings.scratchSpeed,
+            true
           );
 
           if (frame.done) {
@@ -1128,8 +1190,40 @@ export class DualDeckMixerEngine {
             ch.physics.velocity = frame.velocity;
             ch.faderGateOpen = frame.faderGate > 0.5;
             ch.physics.angleRad += frame.velocity * VINYL_NOMINAL_RAD_PER_SEC * dtSec;
+
+            const dur =
+              ch.scratchNode?.getDurationSec() ||
+              (Number.isFinite(ch.audio.duration) && ch.audio.duration > 1 ? ch.audio.duration : 0) ||
+              ch.analysis?.duration ||
+              ch.track.duration ||
+              60;
+
+            // Prevent continuous Backspin or edge-positioned scratches from stalling in silence at 0:00 or track end!
+            let repositionSec: number | undefined;
+            if (
+              (ch.activeTechnique.id === 'backspin-short' ||
+                ch.activeTechnique.id === 'backspin-long') &&
+              ch.scratchPosSec <= 0.4
+            ) {
+              repositionSec = Math.min(
+                Math.max(4.0, ch.activeTechnique.anchorPosSec, dur * 0.65),
+                Math.max(0.8, dur - 0.5)
+              );
+              ch.scratchPosSec = repositionSec;
+            } else if (ch.scratchPosSec <= 0.04 || (dur > 2 && ch.scratchPosSec >= dur - 0.04)) {
+              repositionSec = Math.min(
+                Math.max(0.6, ch.activeTechnique.anchorPosSec),
+                Math.max(0.6, dur - 0.6)
+              );
+              ch.scratchPosSec = repositionSec;
+            }
+
             if (ch.scratchNode && ch.scratchNode.hasBufferFor(ch.track.id)) {
-              ch.scratchNode.updateControl({ rate: frame.velocity, gate: frame.faderGate });
+              ch.scratchNode.updateControl({
+                ...(repositionSec !== undefined ? { positionSec: repositionSec } : {}),
+                rate: frame.velocity,
+                gate: frame.faderGate,
+              });
             }
             this.emitScratchTelemetry(ch);
           }
@@ -1384,9 +1478,21 @@ export class DualDeckMixerEngine {
         this.emit();
       });
 
-      // Kick off stereo PCM AudioBuffer decode for instant touchscreen scratching!
+      // Kick off compact 16-bit PCM decode for touchscreen scratching.
+      // On mobile/constrained devices, only eagerly buffer the ACTIVE deck (and release standby buffer)
+      // so total AudioWorklet RAM stays <= ~10 MB instead of triggering iOS/Android OOM crashes!
       if (this.audioCtx) {
-        void this.prepareDeckScratchBuffer(deckId, track);
+        const mobile = isMobileOrConstrainedDevice();
+        if (!mobile || deckId === this.activeDeckId) {
+          if (mobile) {
+            const other = this.decks[deckId === 'A' ? 'B' : 'A'];
+            if (!other.scratchActive && !other.activeTechnique && !other.physics.isTouching) {
+              other.scratchNode?.clearBuffer();
+              other.bufferReady = false;
+            }
+          }
+          void this.prepareDeckScratchBuffer(deckId, track);
+        }
       }
 
       ch.status = 'ready';
@@ -2059,7 +2165,8 @@ export class DualDeckMixerEngine {
 
   private startSchedulerLoop() {
     if (this.tickInterval) return;
-    this.tickInterval = setInterval(() => this.onTick(), 65);
+    const intervalMs = isMobileOrConstrainedDevice() ? 120 : 65;
+    this.tickInterval = setInterval(() => this.onTick(), intervalMs);
   }
 
   private stopSchedulerLoop() {
@@ -2181,7 +2288,12 @@ export class DualDeckMixerEngine {
         return;
       }
 
-      this.emit();
+      const mixNow = Date.now();
+      const mixEmitMs = isMobileOrConstrainedDevice() ? 150 : 80;
+      if (mixNow - this.lastTickEmitMs >= mixEmitMs) {
+        this.lastTickEmitMs = mixNow;
+        this.emit();
+      }
       return;
     }
 
@@ -2189,7 +2301,8 @@ export class DualDeckMixerEngine {
     this.checkAutoTransitionTrigger();
 
     const now = Date.now();
-    if (now - this.lastTickEmitMs >= 80) {
+    const emitIntervalMs = isMobileOrConstrainedDevice() ? 250 : 110;
+    if (now - this.lastTickEmitMs >= emitIntervalMs) {
       this.lastTickEmitMs = now;
       this.emit();
     }
@@ -2231,8 +2344,11 @@ export class DualDeckMixerEngine {
       this.startSchedulerLoop();
       this.startScratchLoop();
       if (this.audioCtx) {
+        const mobile = isMobileOrConstrainedDevice();
         void this.prepareDeckScratchBuffer(this.activeDeckId, active.track);
-        if (next.track) void this.prepareDeckScratchBuffer(this.getNextDeckId(), next.track);
+        if (!mobile && next.track) {
+          void this.prepareDeckScratchBuffer(this.getNextDeckId(), next.track);
+        }
       }
     }
     this.emit();
@@ -2354,7 +2470,7 @@ export class DualDeckMixerEngine {
     if (!ch.track) return { ok: false, message: `Load a track on Deck ${deckId} first.` };
     this.ensureWebAudioGraph();
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      void this.audioCtx.resume().catch(() => {});
+      void this.audioCtx.resume().catch(() => { });
     }
 
     if (ch.echoOutTimer) {
@@ -2493,28 +2609,32 @@ export class DualDeckMixerEngine {
       return { vu: 0, spectrum: ZERO_SPECTRUM };
     }
 
-    this.analyserNode.getByteTimeDomainData(this.analyserTimeData);
-    let sumSq = 0;
-    for (let i = 0; i < this.analyserTimeData.length; i++) {
-      const v = (this.analyserTimeData[i] - 128) / 128;
-      sumSq += v * v;
-    }
-    const vu = Math.min(1, Math.round(Math.sqrt(sumSq / this.analyserTimeData.length) * 2.6 * 100) / 100);
-
-    this.analyserNode.getByteFrequencyData(this.analyserFreqData);
-    const binCount = this.analyserFreqData.length;
-    const bands = new Array<number>(16).fill(0);
-    const usableBins = Math.max(16, Math.floor(binCount * 0.72));
-    const step = Math.max(1, Math.floor(usableBins / 16));
-    for (let b = 0; b < 16; b++) {
-      let sum = 0;
-      for (let j = 0; j < step; j++) {
-        sum += this.analyserFreqData[Math.min(binCount - 1, b * step + j)];
+    try {
+      this.analyserNode.getByteTimeDomainData(this.analyserTimeData);
+      let sumSq = 0;
+      for (let i = 0; i < this.analyserTimeData.length; i++) {
+        const v = (this.analyserTimeData[i] - 128) / 128;
+        sumSq += v * v;
       }
-      bands[b] = Math.min(1, Math.round((sum / (step * 255)) * 100) / 100);
-    }
+      const vu = Math.min(1, Math.round(Math.sqrt(sumSq / this.analyserTimeData.length) * 2.6 * 100) / 100);
 
-    return { vu, spectrum: bands };
+      this.analyserNode.getByteFrequencyData(this.analyserFreqData);
+      const binCount = this.analyserFreqData.length;
+      const bands = new Array<number>(16).fill(0);
+      const usableBins = Math.max(16, Math.floor(binCount * 0.72));
+      const step = Math.max(1, Math.floor(usableBins / 16));
+      for (let b = 0; b < 16; b++) {
+        let sum = 0;
+        for (let j = 0; j < step; j++) {
+          sum += this.analyserFreqData[Math.min(binCount - 1, b * step + j)];
+        }
+        bands[b] = Math.min(1, Math.round((sum / (step * 255)) * 100) / 100);
+      }
+
+      return { vu, spectrum: bands };
+    } catch {
+      return { vu: 0, spectrum: ZERO_SPECTRUM };
+    }
   }
 
   public getSnapshot(): MixerEngineSnapshot {
