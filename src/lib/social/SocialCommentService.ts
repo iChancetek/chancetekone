@@ -1,5 +1,7 @@
 'use client';
 
+import { doc, onSnapshot } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase/client';
 import {
   Comment,
   UniversalContentType,
@@ -8,8 +10,19 @@ import {
 } from '@/types/social';
 
 const STORAGE_KEY = 'spades_platform_comments_v3';
+const OUTBOX_STORAGE_KEY = 'chancetek_social_comments_outbox_v1';
 const BROADCAST_CHANNEL = 'spades_comments_channel';
 const BROADCAST_EVENT_KEY = 'spades_comments_broadcast_event';
+const META_COLLECTION = 'catalog_meta';
+const META_DOC_ID = 'social_comments_state';
+const POLL_INTERVAL_MS = 12_000;
+
+interface PendingCommentOp {
+  key: string;
+  action: 'add' | 'restore' | 'edit' | 'delete' | 'toggle_reaction' | 'pin' | 'purge_all';
+  payload: Record<string, any>;
+  queuedAt: number;
+}
 
 export const createDefaultReactions = (): CommentReactionCounts => ({
   thumbs_up: 0,
@@ -72,11 +85,282 @@ class SocialCommentServiceClass {
   private listeners: Map<string, Set<CommentListener>> = new Map();
   private globalListeners: Set<GlobalListener> = new Set();
   private broadcastChannel: BroadcastChannel | null = null;
+  private cloudSyncStarted = false;
+  private metaUnsub: (() => void) | null = null;
+  private lastServerRevision = 0;
+  private lastSyncedAt = 0;
+  private isFetchingServer = false;
+  private refetchQueued = false;
+  private pendingOutbox: Map<string, PendingCommentOp> = new Map();
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncIdentity: { userId?: string; email?: string; isAdmin?: boolean } = {};
+  private migratedLegacyIds: Set<string> = new Set();
 
   constructor() {
     if (typeof window !== 'undefined') {
       this.loadComments();
+      this.loadOutbox();
       this.initCrossTab();
+      this.startCloudSync();
+    }
+  }
+
+  public setSyncIdentity(identity: { userId?: string; email?: string; isAdmin?: boolean }): void {
+    this.syncIdentity = {
+      userId: identity.userId,
+      email: identity.email?.trim().toLowerCase() || undefined,
+      isAdmin: identity.isAdmin,
+    };
+  }
+
+  public startCloudSync(): void {
+    if (this.cloudSyncStarted || typeof window === 'undefined') return;
+    this.cloudSyncStarted = true;
+
+    void this.syncFromServer(true);
+
+    // Near-instant real-time push for BOTH signed-in members AND unauthenticated shared-link visitors
+    try {
+      this.metaUnsub = onSnapshot(
+        doc(db, META_COLLECTION, META_DOC_ID),
+        (snap) => {
+          const rev = Number(snap.data()?.revision || 0);
+          if (rev > 0 && rev !== this.lastServerRevision) {
+            void this.syncFromServer(true);
+          }
+        },
+        () => {
+          /* Firestore offline/rules fallback — polling continues */
+        }
+      );
+    } catch { }
+
+    window.setInterval(() => {
+      if (!document.hidden) {
+        void this.syncFromServer(false);
+      }
+    }, POLL_INTERVAL_MS);
+
+    window.addEventListener('focus', () => {
+      if (Date.now() - this.lastSyncedAt > 2_500) {
+        void this.syncFromServer(true);
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - this.lastSyncedAt > 2_500) {
+        void this.syncFromServer(true);
+      }
+    });
+
+    window.addEventListener('online', () => {
+      void this.flushOutbox();
+      void this.syncFromServer(true);
+    });
+  }
+
+  private loadOutbox(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const op of parsed) {
+          if (op?.key && op?.action) {
+            this.pendingOutbox.set(op.key, op);
+          }
+        }
+      }
+    } catch { }
+  }
+
+  private persistOutbox(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(
+        OUTBOX_STORAGE_KEY,
+        JSON.stringify(Array.from(this.pendingOutbox.values()))
+      );
+    } catch { }
+  }
+
+  private scheduleOutboxRetry(delayMs = 3_500): void {
+    if (typeof window === 'undefined' || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flushOutbox();
+    }, delayMs);
+  }
+
+  private async buildSyncHeaders(json = true): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
+    if (this.syncIdentity.userId) headers['x-user-id'] = this.syncIdentity.userId;
+    if (this.syncIdentity.email) {
+      headers['x-user-email'] = this.syncIdentity.email;
+      if (this.syncIdentity.isAdmin) headers['x-admin-email'] = this.syncIdentity.email;
+    }
+    try {
+      if (auth?.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+      }
+    } catch { }
+    return headers;
+  }
+
+  private enqueueServerOp(
+    key: string,
+    action: PendingCommentOp['action'],
+    payload: Record<string, any>
+  ): void {
+    if (typeof window === 'undefined') return;
+    const op: PendingCommentOp = {
+      key,
+      action,
+      payload,
+      queuedAt: Date.now(),
+    };
+    this.pendingOutbox.set(key, op);
+    this.persistOutbox();
+    void this.flushOutbox();
+  }
+
+  private async flushOutbox(): Promise<void> {
+    if (this.pendingOutbox.size === 0 || typeof window === 'undefined') return;
+    const ops = Array.from(this.pendingOutbox.values());
+    let anyFailed = false;
+
+    for (const op of ops) {
+      try {
+        const headers = await this.buildSyncHeaders(true);
+        const res = await fetch('/api/social/comments', {
+          method: 'POST',
+          headers,
+          keepalive: true,
+          body: JSON.stringify({ action: op.action, ...op.payload }),
+        });
+        if (res.ok) {
+          const body = await res.json().catch(() => null);
+          if (typeof body?.revision === 'number' && body.revision > this.lastServerRevision) {
+            this.lastServerRevision = body.revision;
+          }
+          const current = this.pendingOutbox.get(op.key);
+          if (current && current.queuedAt === op.queuedAt) {
+            this.pendingOutbox.delete(op.key);
+          }
+        } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          // Permanent client error (e.g. unauthorized or not found) — drop so queue doesn't spin
+          this.pendingOutbox.delete(op.key);
+        } else {
+          anyFailed = true;
+        }
+      } catch {
+        anyFailed = true;
+      }
+    }
+
+    this.persistOutbox();
+    if (anyFailed && this.pendingOutbox.size > 0) {
+      this.scheduleOutboxRetry(4_000);
+    }
+  }
+
+  public async syncFromServer(force = false): Promise<void> {
+    if (typeof window === 'undefined') return;
+    if (this.isFetchingServer) {
+      this.refetchQueued = true;
+      return;
+    }
+    this.isFetchingServer = true;
+    try {
+      if (this.pendingOutbox.size > 0) {
+        await this.flushOutbox();
+      }
+      const url =
+        !force && this.lastServerRevision > 0
+          ? `/api/social/comments?rev=${this.lastServerRevision}`
+          : '/api/social/comments';
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      this.lastSyncedAt = Date.now();
+      if (!body?.ok || body.unchanged) return;
+
+      if (typeof body.revision === 'number') {
+        this.lastServerRevision = body.revision;
+      }
+
+      const serverComments: Comment[] = Array.isArray(body.comments) ? body.comments : [];
+      const serverIds = new Set(serverComments.map((c) => c.id));
+      const pendingDeleteIds = new Set<string>();
+      const pendingAdds = new Map<string, Comment>();
+
+      for (const op of this.pendingOutbox.values()) {
+        if (op.action === 'delete' && op.payload?.commentId) {
+          pendingDeleteIds.add(String(op.payload.commentId));
+        } else if ((op.action === 'add' || op.action === 'restore') && op.payload?.comment?.id) {
+          pendingAdds.set(op.payload.comment.id, op.payload.comment as Comment);
+        }
+      }
+
+      // Migrate any authentic legacy local-only comments once so existing browser threads go live globally
+      const localOnlyToMigrate: Comment[] = [];
+      for (const local of this.comments) {
+        if (
+          !local?.id ||
+          serverIds.has(local.id) ||
+          pendingDeleteIds.has(local.id) ||
+          this.migratedLegacyIds.has(local.id)
+        ) {
+          continue;
+        }
+        this.migratedLegacyIds.add(local.id);
+        if (local.userId && local.userId !== 'guest' && local.userId !== 'usr-demo') {
+          localOnlyToMigrate.push(local);
+        }
+      }
+
+      const mergedMap = new Map<string, Comment>();
+      for (const c of serverComments) {
+        if (!c?.id || pendingDeleteIds.has(c.id)) continue;
+        mergedMap.set(c.id, { ...c, replies: [] });
+      }
+      for (const c of pendingAdds.values()) {
+        if (!pendingDeleteIds.has(c.id)) {
+          mergedMap.set(c.id, { ...c, replies: [] });
+        }
+      }
+      for (const c of localOnlyToMigrate) {
+        mergedMap.set(c.id, { ...c, replies: [] });
+      }
+
+      const nextList = Array.from(mergedMap.values()).sort(
+        (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+      );
+
+      const prevJson = JSON.stringify(this.comments);
+      const nextJson = JSON.stringify(nextList);
+      if (prevJson !== nextJson) {
+        this.comments = nextList;
+        this.persistComments();
+        this.notifyAll();
+      }
+
+      if (localOnlyToMigrate.length > 0) {
+        for (const c of localOnlyToMigrate.slice(0, 30)) {
+          this.enqueueServerOp(`add:${c.id}`, 'add', { comment: c });
+        }
+      }
+    } catch {
+      /* offline — keep serving cached comments */
+    } finally {
+      this.isFetchingServer = false;
+      if (this.refetchQueued) {
+        this.refetchQueued = false;
+        void this.syncFromServer(true);
+      }
     }
   }
 
@@ -278,11 +562,16 @@ class SocialCommentServiceClass {
    * Get flat list of all comments and replies (for reporting and admin moderation)
    */
   public getAllCommentsFlat(): (Comment & { isReply: boolean; parentCommentId?: string | null })[] {
+    const seen = new Set<string>();
     const list: (Comment & { isReply: boolean; parentCommentId?: string | null })[] = [];
     this.comments.forEach((c) => {
-      list.push({ ...c, isReply: false });
+      if (!c?.id || seen.has(c.id)) return;
+      seen.add(c.id);
+      list.push({ ...c, isReply: Boolean(c.parentCommentId), parentCommentId: c.parentCommentId || null });
       if (c.replies && c.replies.length > 0) {
         c.replies.forEach((r) => {
+          if (!r?.id || seen.has(r.id)) return;
+          seen.add(r.id);
           list.push({ ...r, isReply: true, parentCommentId: c.id });
         });
       }
@@ -357,6 +646,8 @@ class SocialCommentServiceClass {
       this.notify(params.contentKey);
     }
 
+    this.enqueueServerOp(`add:${newComment.id}`, 'add', { comment: newComment });
+
     return newComment;
   }
 
@@ -424,6 +715,11 @@ class SocialCommentServiceClass {
       this.persistComments();
       this.broadcastUpdate();
       if (targetContentId) this.notify(targetContentId);
+      this.enqueueServerOp(`edit:${params.commentId}`, 'edit', {
+        commentId: params.commentId,
+        text: params.text.trim(),
+        userId: params.userId,
+      });
       return { success: true, comment: updatedComment };
     }
 
@@ -540,6 +836,17 @@ class SocialCommentServiceClass {
       this.notify(targetContentId);
     }
 
+    this.enqueueServerOp(
+      `react:${params.commentId}:${params.userId}:${params.emoji}`,
+      'toggle_reaction',
+      {
+        commentId: params.commentId,
+        emoji: params.emoji,
+        userId: params.userId,
+        active: activeReactions.includes(params.emoji),
+      }
+    );
+
     return { comment: updatedComment, activeReactions };
   }
 
@@ -595,6 +902,10 @@ class SocialCommentServiceClass {
     } else {
       this.notifyAll();
     }
+    this.enqueueServerOp(`delete:${commentId}`, 'delete', {
+      commentId,
+      userId,
+    });
     return true;
   }
 
@@ -605,25 +916,11 @@ class SocialCommentServiceClass {
     if (!comment || !comment.id || !comment.contentId) return false;
     const alreadyExists = this.comments.some((c) => c.id === comment.id);
     if (!alreadyExists) {
-      if (comment.parentCommentId) {
-        const parentIdx = this.comments.findIndex((c) => c.id === comment.parentCommentId);
-        if (parentIdx >= 0) {
-          const parent = this.comments[parentIdx];
-          const replies = [...(parent.replies || []), comment];
-          this.comments[parentIdx] = {
-            ...parent,
-            replies,
-            replyCount: replies.length,
-          };
-        } else {
-          this.comments.unshift(comment);
-        }
-      } else {
-        this.comments.unshift(comment);
-      }
+      this.comments.unshift({ ...comment, replies: [] });
       this.persistComments();
       this.broadcastUpdate();
       this.notify(comment.contentId);
+      this.enqueueServerOp(`restore:${comment.id}`, 'restore', { comment });
     }
     return true;
   }
@@ -640,6 +937,7 @@ class SocialCommentServiceClass {
     this.persistComments();
     this.broadcastUpdate();
     this.notifyAll();
+    this.enqueueServerOp('purge_all', 'purge_all', {});
     return true;
   }
 
@@ -649,13 +947,15 @@ class SocialCommentServiceClass {
   public pinComment(commentId: string, isAdmin = false): boolean {
     if (!isAdmin) return false;
     let targetContentId = '';
+    let nextPinned = false;
 
     this.comments = this.comments.map((c) => {
       if (c.id === commentId) {
         targetContentId = c.contentId;
+        nextPinned = !c.isPinned;
         return {
           ...c,
-          isPinned: !c.isPinned,
+          isPinned: nextPinned,
         };
       }
       return c;
@@ -664,6 +964,10 @@ class SocialCommentServiceClass {
     this.persistComments();
     this.broadcastUpdate();
     if (targetContentId) this.notify(targetContentId);
+    this.enqueueServerOp(`pin:${commentId}`, 'pin', {
+      commentId,
+      pinned: nextPinned,
+    });
     return true;
   }
 

@@ -40,6 +40,11 @@ import {
   getSharedPlaylistPreviewState,
   markSharedPlaylistArrival,
 } from '../src/lib/auth/guestPreviewGate';
+import {
+  recomputeContentReactionCounts,
+  recomputeCommentReactionCounts,
+  sanitizeCommentForServer,
+} from '../src/lib/server/socialStore';
 
 const SR = 22050;
 
@@ -614,6 +619,48 @@ async function runTests() {
         (globalThis as any).window = prevWindow;
       }
     }
+  });
+
+  await check('Global Social Store accurately aggregates all 8 content emojis & 9 comment emojis across signed-in members and guest visitors', () => {
+    const counts = recomputeContentReactionCounts({
+      'usr-chancellor': { fire: true, clap: true, hundred: true },
+      'visitor_abc123': { fire: true, thumbs_up_dark: true, thumbs_up: true },
+      'usr-maya': { heart: true, thumbs_down: true, thumbs_down_dark: true, hundred: true },
+    });
+    assert.equal(counts.fire, 2);
+    assert.equal(counts.heart, 1);
+    assert.equal(counts.thumbs_up, 1);
+    assert.equal(counts.thumbs_down, 1);
+    assert.equal(counts.thumbs_up_dark, 1);
+    assert.equal(counts.thumbs_down_dark, 1);
+    assert.equal(counts.clap, 1);
+    assert.equal(counts.hundred, 2);
+
+    const commentAgg = recomputeCommentReactionCounts({
+      'usr-chancellor': ['fire', 'hundred', 'clap_dark'],
+      'usr-maya': ['fire', 'heart', 'thumbs_up_dark'],
+    });
+    assert.equal(commentAgg.reactions.fire, 2);
+    assert.equal(commentAgg.reactions.heart, 1);
+    assert.equal(commentAgg.reactions.thumbs_up_dark, 1);
+    assert.equal(commentAgg.reactions.clap_dark, 1);
+    assert.equal(commentAgg.reactions.hundred, 1);
+    assert.equal(commentAgg.likeCount, 4);
+
+    const sanitized = sanitizeCommentForServer({
+      id: 'comm_live_1',
+      contentId: 'pl-friday',
+      contentType: 'playlist',
+      text: '  Fire mix on Deck A!  ',
+      userId: 'usr-chancellor',
+      userName: 'Chancellor',
+      userReactions: { 'usr-maya': ['fire', 'fire', 'hundred'] },
+    });
+    assert.ok(sanitized);
+    assert.equal(sanitized?.text, 'Fire mix on Deck A!');
+    assert.equal(sanitized?.reactions?.fire, 1);
+    assert.equal(sanitized?.reactions?.hundred, 1);
+    assert.equal(sanitizeCommentForServer({ id: 'comm-seed-1', contentId: 'x', text: 'fake', userId: 'usr-demo' }), null);
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);

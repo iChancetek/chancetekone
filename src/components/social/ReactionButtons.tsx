@@ -3,9 +3,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Share2, Check, SmilePlus } from 'lucide-react';
 import { MediaType } from '@/types/media';
-import { ReactionService, ContentReactions, UniversalReactionType } from '@/lib/social/ReactionService';
+import {
+  ReactionService,
+  ContentReactions,
+  UniversalReactionType,
+} from '@/lib/social/ReactionService';
 import { useAuth } from '@/lib/auth/AuthContext';
-import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { UniversalShareModal } from '@/components/social/UniversalShareModal';
 import { FavoriteButton } from '@/components/social/FavoriteButton';
 import { FavoriteCategory } from '@/lib/favorites/FavoritesService';
@@ -23,16 +26,152 @@ interface ReactionButtonsProps {
   showShare?: boolean;
 }
 
-const EXTENDED_EMOJI_MENU: { type: UniversalReactionType; emoji: string; label: string }[] = [
-  { type: 'fire', emoji: '🔥', label: 'Fire' },
-  { type: 'heart', emoji: '❤️', label: 'Love' },
-  { type: 'thumbs_up_dark', emoji: '👍🏿', label: 'Black Thumbs Up' },
-  { type: 'thumbs_down_dark', emoji: '👎🏿', label: 'Black Thumbs Down' },
-  { type: 'thumbs_up', emoji: '👍', label: 'Thumbs Up' },
-  { type: 'thumbs_down', emoji: '👎', label: 'Thumbs Down' },
-  { type: 'clap', emoji: '👏', label: 'Applause' },
-  { type: 'hundred', emoji: '💯', label: 'Hundred' },
+interface EmojiMeta {
+  type: UniversalReactionType;
+  emoji: string;
+  label: string;
+  shortLabel?: string;
+  activeClass: string;
+  populatedClass: string;
+  idleClass: string;
+  countTextClass: string;
+}
+
+const EMOJI_META_LIST: EmojiMeta[] = [
+  {
+    type: 'fire',
+    emoji: '🔥',
+    label: 'Fire',
+    shortLabel: 'Fire',
+    activeClass:
+      'bg-gradient-to-r from-amber-500/30 via-orange-500/25 to-red-500/25 text-amber-300 border-amber-400 shadow-[0_0_16px_rgba(245,158,11,0.4)]',
+    populatedClass:
+      'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/45 shadow-[0_0_10px_rgba(245,158,11,0.18)]',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-amber-300 border-white/10 hover:border-amber-400/40',
+    countTextClass: 'text-amber-300',
+  },
+  {
+    type: 'heart',
+    emoji: '❤️',
+    label: 'Love',
+    shortLabel: 'Love',
+    activeClass:
+      'bg-gradient-to-r from-rose-500/30 via-pink-500/25 to-red-500/25 text-rose-300 border-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.4)]',
+    populatedClass:
+      'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-400/45 shadow-[0_0_10px_rgba(244,63,94,0.18)]',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-rose-300 border-white/10 hover:border-rose-400/40',
+    countTextClass: 'text-rose-300',
+  },
+  {
+    type: 'thumbs_up_dark',
+    emoji: '👍🏿',
+    label: 'Black Thumbs Up',
+    activeClass:
+      'bg-amber-500/30 text-amber-200 border-amber-400 shadow-[0_0_14px_rgba(245,158,11,0.35)]',
+    populatedClass:
+      'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/40',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-amber-300 border-white/10',
+    countTextClass: 'text-amber-200',
+  },
+  {
+    type: 'thumbs_down_dark',
+    emoji: '👎🏿',
+    label: 'Black Thumbs Down',
+    activeClass:
+      'bg-neutral-700/90 text-white border-neutral-400 shadow-md',
+    populatedClass:
+      'bg-neutral-800/80 hover:bg-neutral-700/80 text-neutral-200 border-neutral-500/60',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white border-white/10',
+    countTextClass: 'text-neutral-200',
+  },
+  {
+    type: 'thumbs_up',
+    emoji: '👍',
+    label: 'Thumbs Up',
+    activeClass:
+      'bg-sky-500/30 text-sky-200 border-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.35)]',
+    populatedClass:
+      'bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-400/45',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-sky-300 border-white/10',
+    countTextClass: 'text-sky-300',
+  },
+  {
+    type: 'thumbs_down',
+    emoji: '👎',
+    label: 'Thumbs Down',
+    activeClass:
+      'bg-neutral-700/90 text-white border-neutral-400 shadow-md',
+    populatedClass:
+      'bg-neutral-800/80 hover:bg-neutral-700/80 text-neutral-200 border-neutral-500/60',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white border-white/10',
+    countTextClass: 'text-neutral-200',
+  },
+  {
+    type: 'clap',
+    emoji: '👏',
+    label: 'Applause',
+    activeClass:
+      'bg-purple-500/30 text-purple-200 border-purple-400 shadow-[0_0_14px_rgba(168,85,247,0.35)]',
+    populatedClass:
+      'bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border-purple-400/45',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-purple-300 border-white/10',
+    countTextClass: 'text-purple-200',
+  },
+  {
+    type: 'hundred',
+    emoji: '💯',
+    label: 'Hundred',
+    activeClass:
+      'bg-gradient-to-r from-amber-500/30 to-yellow-500/25 text-brand-gold border-brand-gold shadow-[0_0_14px_rgba(245,195,68,0.4)]',
+    populatedClass:
+      'bg-brand-gold/15 hover:bg-brand-gold/25 text-brand-gold border-brand-gold/45',
+    idleClass:
+      'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-brand-gold border-white/10',
+    countTextClass: 'text-brand-gold',
+  },
 ];
+
+function getReactionStat(
+  reactions: ContentReactions,
+  type: UniversalReactionType
+): { count: number; active: boolean } {
+  switch (type) {
+    case 'fire':
+      return { count: reactions.fireCount, active: reactions.hasFire };
+    case 'heart':
+      return { count: reactions.heartCount, active: reactions.hasHeart };
+    case 'thumbs_up_dark':
+      return { count: reactions.thumbsUpDarkCount, active: reactions.hasThumbsUpDark };
+    case 'thumbs_down_dark':
+      return { count: reactions.thumbsDownDarkCount, active: reactions.hasThumbsDownDark };
+    case 'thumbs_up':
+      return { count: reactions.thumbsUpCount, active: reactions.hasThumbsUp };
+    case 'thumbs_down':
+      return { count: reactions.thumbsDownCount, active: reactions.hasThumbsDown };
+    case 'clap':
+      return { count: reactions.clapCount, active: reactions.hasClap };
+    case 'hundred':
+      return { count: reactions.hundredCount, active: reactions.hasHundred };
+  }
+}
+
+function buildReactionTooltip(meta: EmojiMeta, count: number, reactors?: string[]): string {
+  if (count <= 0) return `React with ${meta.label} ${meta.emoji}`;
+  const names = (reactors || []).filter(Boolean);
+  if (names.length === 0) {
+    return `${meta.emoji} ${meta.label} · ${count} ${count === 1 ? 'reaction' : 'reactions'}`;
+  }
+  const shown = names.slice(0, 3).join(', ');
+  const overflow = count - Math.min(count, 3);
+  return `${meta.emoji} ${meta.label} · ${shown}${overflow > 0 ? ` +${overflow} more` : ''}`;
+}
 
 export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
   contentId,
@@ -44,9 +183,14 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
   variant = 'standard',
   showShare = true,
 }) => {
-  const { profile } = useAuth();
-  const userId = profile?.id || 'guest';
-  const userName = profile?.name || profile?.email || 'Guest Listener';
+  const { profile, user } = useAuth();
+  const actorId = ReactionService.getActorId(profile?.id, user?.uid);
+  const userName =
+    profile?.name ||
+    user?.displayName ||
+    profile?.email?.split('@')[0] ||
+    user?.email?.split('@')[0] ||
+    'Listener';
 
   const [reactions, setReactions] = useState<ContentReactions>({
     fireCount: 0,
@@ -57,6 +201,7 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
     thumbsDownDarkCount: 0,
     clapCount: 0,
     hundredCount: 0,
+    totalReactions: 0,
     hasFire: false,
     hasHeart: false,
     hasThumbsUp: false,
@@ -67,28 +212,27 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
     hasHundred: false,
   });
 
-  const [copied, setCopied] = useState(false);
+  const [copied] = useState(false);
   const [animatingEmoji, setAnimatingEmoji] = useState<UniversalReactionType | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Initial fetch from authentic reactions engine
-    const current = ReactionService.getReactions(contentId, userId, initialLikes, contentKey);
+    const current = ReactionService.getReactions(contentId, actorId, initialLikes, contentKey);
     setReactions(current);
 
-    // Subscribe to real-time changes on both contentId and canonical contentKey
     const unsubscribe = ReactionService.subscribe(
       contentId,
       (updated) => {
         setReactions(updated);
       },
-      contentKey
+      contentKey,
+      actorId
     );
 
     return () => unsubscribe();
-  }, [contentId, userId, initialLikes, contentKey]);
+  }, [contentId, actorId, initialLikes, contentKey]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -114,12 +258,12 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
       contentId,
       type,
       contentType,
-      userId,
+      actorId,
       0,
       {
         contentTitle,
         userName,
-        userEmail: profile?.email,
+        userEmail: profile?.email || user?.email || undefined,
         contextLocation,
         contentKey,
       }
@@ -132,43 +276,43 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
     contentType === 'music'
       ? 'song'
       : contentType === 'video'
-      ? 'video'
-      : contentType === 'podcast'
-      ? 'podcast'
-      : contentType === 'audiobook'
-      ? 'audiobook'
-      : contentType === 'book'
-      ? 'book'
-      : contentType === 'merch'
-      ? 'merch'
-      : contentType === 'producer'
-      ? 'producer'
-      : contentType === 'artist'
-      ? 'artist'
-      : contentType === 'album' || contentType === 'project'
-      ? 'album'
-      : contentType === 'playlist'
-      ? 'playlist'
-      : 'song';
+        ? 'video'
+        : contentType === 'podcast'
+          ? 'podcast'
+          : contentType === 'audiobook'
+            ? 'audiobook'
+            : contentType === 'book'
+              ? 'book'
+              : contentType === 'merch'
+                ? 'merch'
+                : contentType === 'producer'
+                  ? 'producer'
+                  : contentType === 'artist'
+                    ? 'artist'
+                    : contentType === 'album' || contentType === 'project'
+                      ? 'album'
+                      : contentType === 'playlist'
+                        ? 'playlist'
+                        : 'song';
 
   const mappedFavoriteCategory: FavoriteCategory =
     contentType === 'album'
       ? 'albums'
       : contentType === 'artist'
-      ? 'artists'
-      : contentType === 'video'
-      ? 'videos'
-      : contentType === 'audiobook' || contentType === 'book'
-      ? 'audiobooks'
-      : contentType === 'podcast'
-      ? 'podcasts'
-      : contentType === 'playlist'
-      ? 'playlists'
-      : contentType === 'producer'
-      ? 'producers'
-      : contentType === 'project'
-      ? 'projects'
-      : 'music';
+        ? 'artists'
+        : contentType === 'video'
+          ? 'videos'
+          : contentType === 'audiobook' || contentType === 'book'
+            ? 'audiobooks'
+            : contentType === 'podcast'
+              ? 'podcasts'
+              : contentType === 'playlist'
+                ? 'playlists'
+                : contentType === 'producer'
+                  ? 'producers'
+                  : contentType === 'project'
+                    ? 'projects'
+                    : 'music';
 
   const handleShare = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -176,92 +320,88 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
     setShowShareModal(true);
   };
 
+  const renderEmojiPopover = (sizeClass: string) => (
+    <div
+      ref={pickerRef}
+      data-emoji-popover="true"
+      className="absolute bottom-full right-0 mb-2 p-2 rounded-2xl bg-neutral-900/98 border border-brand-gold/40 shadow-2xl backdrop-blur-xl flex items-center gap-1 z-50 animate-in fade-in zoom-in-95 duration-150"
+    >
+      {EMOJI_META_LIST.map((item) => {
+        const { count, active } = getReactionStat(reactions, item.type);
+        return (
+          <button
+            key={item.type}
+            type="button"
+            onClick={(e) => handleToggle(item.type, e)}
+            className={`relative ${sizeClass} rounded-xl transition-all hover:scale-125 cursor-pointer flex items-center gap-1 ${
+              active
+                ? 'bg-brand-gold/25 ring-1 ring-brand-gold'
+                : count > 0
+                  ? 'bg-white/10 ring-1 ring-white/20 hover:bg-white/20'
+                  : 'hover:bg-white/15'
+            }`}
+            title={buildReactionTooltip(item, count, reactions.reactorsByType?.[item.type])}
+          >
+            <span>{item.emoji}</span>
+            {count > 0 && (
+              <span className="text-[10px] font-mono font-black text-brand-gold leading-none">
+                {count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   // =========================================================================
-  // 1. MINIMAL VARIANT (Used in track rows, table rows, compact cards)
+  // 1. MINIMAL VARIANT (Track rows, playlist rows, compact list items)
+  // Always shows Fire + Heart, plus EVERY other emoji anyone has selected!
   // =========================================================================
   if (variant === 'minimal') {
+    const visibleMinimal = EMOJI_META_LIST.filter((meta) => {
+      const { count, active } = getReactionStat(reactions, meta.type);
+      return meta.type === 'fire' || meta.type === 'heart' || count > 0 || active;
+    });
+
     return (
-      <div className="relative flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-        {/* Fire */}
-        <button
-          type="button"
-          onClick={(e) => handleToggle('fire', e)}
-          className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${
-            reactions.hasFire
-              ? 'bg-amber-500/25 text-amber-400 border border-amber-400/40 shadow-[0_0_10px_rgba(245,158,11,0.3)]'
-              : 'text-neutral-400 hover:text-amber-400 bg-white/5 hover:bg-white/10'
-          }`}
-          title="React with Fire 🔥"
-        >
-          <span className={`text-xs ${animatingEmoji === 'fire' ? 'scale-125 animate-bounce' : ''}`}>🔥</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.fireCount}</span>
-        </button>
-
-        {/* Heart */}
-        <button
-          type="button"
-          onClick={(e) => handleToggle('heart', e)}
-          className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${
-            reactions.hasHeart
-              ? 'bg-rose-500/25 text-rose-400 border border-rose-400/40 shadow-[0_0_10px_rgba(244,63,94,0.3)]'
-              : 'text-neutral-400 hover:text-rose-400 bg-white/5 hover:bg-white/10'
-          }`}
-          title="React with Heart ❤️"
-        >
-          <span className={`text-xs ${animatingEmoji === 'heart' ? 'scale-125 animate-bounce' : ''}`}>❤️</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.heartCount}</span>
-        </button>
-
-        {/* Black Thumbs Up (shows if active or count > 0) */}
-        {(reactions.hasThumbsUpDark || reactions.thumbsUpDarkCount > 0) && (
-          <button
-            type="button"
-            onClick={(e) => handleToggle('thumbs_up_dark', e)}
-            className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${
-              reactions.hasThumbsUpDark
-                ? 'bg-amber-500/30 text-amber-300 border border-amber-400/50 shadow-[0_0_10px_rgba(245,158,11,0.3)]'
-                : 'text-neutral-400 hover:text-amber-300 bg-white/5'
-            }`}
-            title="Black Thumbs Up 👍🏿"
-          >
-            <span className={`text-xs ${animatingEmoji === 'thumbs_up_dark' ? 'scale-125 animate-bounce' : ''}`}>👍🏿</span>
-            <span className="font-mono text-[11px] font-bold">{reactions.thumbsUpDarkCount}</span>
-          </button>
-        )}
-
-        {/* Black Thumbs Down (shows if active or count > 0) */}
-        {(reactions.hasThumbsDownDark || reactions.thumbsDownDarkCount > 0) && (
-          <button
-            type="button"
-            onClick={(e) => handleToggle('thumbs_down_dark', e)}
-            className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${
-              reactions.hasThumbsDownDark
-                ? 'bg-neutral-800 text-neutral-300 border border-neutral-600'
-                : 'text-neutral-400 hover:text-neutral-200 bg-white/5'
-            }`}
-            title="Black Thumbs Down 👎🏿"
-          >
-            <span className={`text-xs ${animatingEmoji === 'thumbs_down_dark' ? 'scale-125 animate-bounce' : ''}`}>👎🏿</span>
-            <span className="font-mono text-[11px] font-bold">{reactions.thumbsDownDarkCount}</span>
-          </button>
-        )}
-
-        {/* Standard Thumbs Up (shows if active or count > 0) */}
-        {(reactions.hasThumbsUp || reactions.thumbsUpCount > 0) && (
-          <button
-            type="button"
-            onClick={(e) => handleToggle('thumbs_up', e)}
-            className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${
-              reactions.hasThumbsUp
-                ? 'bg-blue-500/25 text-blue-400 border border-blue-400/40'
-                : 'text-neutral-400 hover:text-blue-400 bg-white/5'
-            }`}
-            title="Thumbs Up 👍"
-          >
-            <span className={`text-xs ${animatingEmoji === 'thumbs_up' ? 'scale-125 animate-bounce' : ''}`}>👍</span>
-            <span className="font-mono text-[11px] font-bold">{reactions.thumbsUpCount}</span>
-          </button>
-        )}
+      <div
+        data-reaction-group="true"
+        className="relative flex items-center gap-1 flex-wrap"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {visibleMinimal.map((meta) => {
+          const { count, active } = getReactionStat(reactions, meta.type);
+          const stateClass = active
+            ? `${meta.activeClass} border`
+            : count > 0
+              ? `${meta.populatedClass} border`
+              : `${meta.idleClass} border border-transparent`;
+          return (
+            <button
+              key={meta.type}
+              type="button"
+              data-reaction-pill="true"
+              data-reaction-active={active ? 'true' : undefined}
+              onClick={(e) => handleToggle(meta.type, e)}
+              className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full transition-all cursor-pointer ${stateClass}`}
+              title={buildReactionTooltip(meta, count, reactions.reactorsByType?.[meta.type])}
+            >
+              <span
+                className={`text-xs ${animatingEmoji === meta.type ? 'scale-125 animate-bounce' : ''}`}
+              >
+                {meta.emoji}
+              </span>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  count > 0 || active ? meta.countTextClass : 'text-neutral-400'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
 
         {/* Quick Popover Trigger for full emoji menu */}
         <div className="relative">
@@ -273,108 +413,72 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
               setShowEmojiPicker((p) => !p);
             }}
             className="p-1 rounded-full text-neutral-400 hover:text-brand-gold hover:bg-white/10 transition-colors cursor-pointer"
-            title="Add emoji reaction (thumbs up, thumbs down, black thumbs up/down, fire, love)"
+            title="Add emoji reaction (🔥 ❤️ 👍🏿 👎🏿 👍 👎 👏 💯)"
           >
             <SmilePlus className="w-3.5 h-3.5" />
           </button>
 
-          {showEmojiPicker && (
-            <div
-              ref={pickerRef}
-              data-emoji-popover="true"
-              className="absolute bottom-full right-0 mb-2 p-1.5 rounded-2xl bg-neutral-900/95 border border-brand-gold/40 shadow-2xl backdrop-blur-xl flex items-center gap-1 z-50 animate-in fade-in zoom-in-95 duration-150"
-            >
-              {EXTENDED_EMOJI_MENU.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  onClick={(e) => handleToggle(item.type, e)}
-                  className="p-1.5 rounded-xl hover:bg-white/15 text-sm transition-all hover:scale-125 cursor-pointer"
-                  title={item.label}
-                >
-                  <span>{item.emoji}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {showEmojiPicker && renderEmojiPopover('p-1.5 text-sm')}
         </div>
       </div>
     );
   }
 
   // =========================================================================
-  // 2. COMPACT VARIANT (Used in headers, slides, project cards)
+  // 2. COMPACT VARIANT (Cards, slides, headers, grid items)
+  // Always shows core 4 + EVERY extra emoji anyone has selected!
   // =========================================================================
   if (variant === 'compact') {
+    const visibleCompact = EMOJI_META_LIST.filter((meta) => {
+      const { count, active } = getReactionStat(reactions, meta.type);
+      const isCore =
+        meta.type === 'fire' ||
+        meta.type === 'heart' ||
+        meta.type === 'thumbs_up_dark' ||
+        meta.type === 'thumbs_down_dark';
+      return isCore || count > 0 || active;
+    });
+
     return (
-      <div data-reaction-group="true" className="relative flex items-center gap-1.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
-        {/* Fire */}
-        <button
-          type="button"
-          data-reaction-pill="true"
-          data-reaction-active={reactions.hasFire ? 'true' : undefined}
-          onClick={(e) => handleToggle('fire', e)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-            reactions.hasFire
-              ? 'bg-gradient-to-r from-amber-500/30 to-orange-500/30 text-amber-300 border border-amber-400/50 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
-              : 'bg-black/60 hover:bg-white/10 text-neutral-300 hover:text-amber-300 border border-white/10'
-          }`}
-          title="React with Fire 🔥"
-        >
-          <span className={`transition-transform duration-200 ${animatingEmoji === 'fire' ? 'scale-150 animate-pulse' : ''}`}>🔥</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.fireCount}</span>
-        </button>
-
-        {/* Heart */}
-        <button
-          type="button"
-          data-reaction-pill="true"
-          data-reaction-active={reactions.hasHeart ? 'true' : undefined}
-          onClick={(e) => handleToggle('heart', e)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-            reactions.hasHeart
-              ? 'bg-gradient-to-r from-rose-500/30 to-pink-500/30 text-rose-300 border border-rose-400/50 shadow-[0_0_12px_rgba(244,63,94,0.35)]'
-              : 'bg-black/60 hover:bg-white/10 text-neutral-300 hover:text-rose-300 border border-white/10'
-          }`}
-          title="Love it ❤️"
-        >
-          <span className={`transition-transform duration-200 ${animatingEmoji === 'heart' ? 'scale-150 animate-pulse' : ''}`}>❤️</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.heartCount}</span>
-        </button>
-
-        {/* Black Thumbs Up 👍🏿 */}
-        <button
-          type="button"
-          data-reaction-pill="true"
-          data-reaction-active={reactions.hasThumbsUpDark ? 'true' : undefined}
-          onClick={(e) => handleToggle('thumbs_up_dark', e)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-            reactions.hasThumbsUpDark
-              ? 'bg-amber-500/30 text-amber-200 border border-amber-400/60 shadow-[0_0_12px_rgba(245,158,11,0.4)]'
-              : 'bg-black/60 hover:bg-white/10 text-neutral-300 hover:text-amber-300 border border-white/10'
-          }`}
-          title="Black Thumbs Up 👍🏿"
-        >
-          <span className={`transition-transform duration-200 ${animatingEmoji === 'thumbs_up_dark' ? 'scale-150 animate-pulse' : ''}`}>👍🏿</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.thumbsUpDarkCount}</span>
-        </button>
-
-        {/* Black Thumbs Down 👎🏿 */}
-        <button
-          type="button"
-          data-reaction-pill="true"
-          data-reaction-active={reactions.hasThumbsDownDark ? 'true' : undefined}
-          onClick={(e) => handleToggle('thumbs_down_dark', e)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-            reactions.hasThumbsDownDark
-              ? 'bg-neutral-800 text-white border border-neutral-500 shadow-md'
-              : 'bg-black/60 hover:bg-white/10 text-neutral-400 hover:text-neutral-200 border border-white/10'
-          }`}
-          title="Black Thumbs Down 👎🏿"
-        >
-          <span className={`transition-transform duration-200 ${animatingEmoji === 'thumbs_down_dark' ? 'scale-150 animate-pulse' : ''}`}>👎🏿</span>
-          <span className="font-mono text-[11px] font-bold">{reactions.thumbsDownDarkCount}</span>
-        </button>
+      <div
+        data-reaction-group="true"
+        className="relative flex items-center gap-1.5 flex-wrap"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {visibleCompact.map((meta) => {
+          const { count, active } = getReactionStat(reactions, meta.type);
+          const stateClass = active
+            ? `${meta.activeClass} border`
+            : count > 0
+              ? `${meta.populatedClass} border`
+              : `bg-black/60 hover:bg-white/10 text-neutral-300 border border-white/10`;
+          return (
+            <button
+              key={meta.type}
+              type="button"
+              data-reaction-pill="true"
+              data-reaction-active={active ? 'true' : undefined}
+              onClick={(e) => handleToggle(meta.type, e)}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${stateClass}`}
+              title={buildReactionTooltip(meta, count, reactions.reactorsByType?.[meta.type])}
+            >
+              <span
+                className={`transition-transform duration-200 ${
+                  animatingEmoji === meta.type ? 'scale-150 animate-pulse' : ''
+                }`}
+              >
+                {meta.emoji}
+              </span>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  count > 0 || active ? meta.countTextClass : 'text-neutral-300'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
 
         {/* Emoji picker trigger */}
         <div className="relative">
@@ -392,120 +496,69 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
             <SmilePlus className="w-3.5 h-3.5 text-brand-gold" />
           </button>
 
-          {showEmojiPicker && (
-            <div
-              ref={pickerRef}
-              data-emoji-popover="true"
-              className="absolute bottom-full right-0 mb-2 p-2 rounded-2xl bg-neutral-900/98 border border-brand-gold/40 shadow-2xl backdrop-blur-xl flex items-center gap-1 z-50 animate-in fade-in zoom-in-95 duration-150"
-            >
-              {EXTENDED_EMOJI_MENU.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  onClick={(e) => handleToggle(item.type, e)}
-                  className="p-2 rounded-xl hover:bg-white/15 text-sm transition-all hover:scale-125 cursor-pointer"
-                  title={item.label}
-                >
-                  <span>{item.emoji}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {showEmojiPicker && renderEmojiPopover('p-2 text-sm')}
         </div>
       </div>
     );
   }
 
   // =========================================================================
-  // 3. STANDARD VARIANT (Used on detail hero bars)
+  // 3. STANDARD VARIANT (Detail hero bars: playlists, songs, videos, albums, projects)
+  // Always shows core 4 + EVERY extra emoji anyone has selected!
   // =========================================================================
+  const visibleStandard = EMOJI_META_LIST.filter((meta) => {
+    const { count, active } = getReactionStat(reactions, meta.type);
+    const isCore =
+      meta.type === 'fire' ||
+      meta.type === 'heart' ||
+      meta.type === 'thumbs_up_dark' ||
+      meta.type === 'thumbs_down_dark';
+    return isCore || count > 0 || active;
+  });
+
   return (
-    <div data-reaction-group="true" className="relative flex items-center gap-2.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
-      {/* Fire */}
-      <button
-        type="button"
-        data-reaction-pill="true"
-        data-reaction-active={reactions.hasFire ? 'true' : undefined}
-        onClick={(e) => handleToggle('fire', e)}
-        className={`group flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
-          reactions.hasFire
-            ? 'bg-gradient-to-r from-amber-500/25 via-orange-500/25 to-red-500/25 text-amber-300 border-2 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.4)] scale-105'
-            : 'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-amber-400 border border-white/10 hover:border-amber-400/40'
-        }`}
-        title="React with Fire 🔥"
-      >
-        <span className={`text-sm transition-transform duration-300 group-hover:scale-125 ${animatingEmoji === 'fire' ? 'scale-150 animate-bounce' : ''}`}>
-          🔥
-        </span>
-        <span className="uppercase text-[11px] font-black">Fire</span>
-        <span className="px-1.5 py-0.5 rounded-md bg-black/40 text-[10px] font-mono font-bold text-amber-300/90 border border-white/5">
-          {reactions.fireCount.toLocaleString()}
-        </span>
-      </button>
-
-      {/* Heart */}
-      <button
-        type="button"
-        data-reaction-pill="true"
-        data-reaction-active={reactions.hasHeart ? 'true' : undefined}
-        onClick={(e) => handleToggle('heart', e)}
-        className={`group flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
-          reactions.hasHeart
-            ? 'bg-gradient-to-r from-rose-500/25 via-pink-500/25 to-red-500/25 text-rose-300 border-2 border-rose-400 shadow-[0_0_20px_rgba(244,63,94,0.4)] scale-105'
-            : 'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-rose-400 border border-white/10 hover:border-rose-400/40'
-        }`}
-        title="React with Heart ❤️"
-      >
-        <span className={`text-sm transition-transform duration-300 group-hover:scale-125 ${animatingEmoji === 'heart' ? 'scale-150 animate-bounce' : ''}`}>
-          ❤️
-        </span>
-        <span className="uppercase text-[11px] font-black">Love</span>
-        <span className="px-1.5 py-0.5 rounded-md bg-black/40 text-[10px] font-mono font-bold text-rose-300/90 border border-white/5">
-          {reactions.heartCount.toLocaleString()}
-        </span>
-      </button>
-
-      {/* Black Thumbs Up 👍🏿 */}
-      <button
-        type="button"
-        data-reaction-pill="true"
-        data-reaction-active={reactions.hasThumbsUpDark ? 'true' : undefined}
-        onClick={(e) => handleToggle('thumbs_up_dark', e)}
-        className={`group flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
-          reactions.hasThumbsUpDark
-            ? 'bg-amber-500/25 text-amber-200 border-2 border-amber-400 shadow-[0_0_15px_rgba(245,158,11,0.35)] scale-105'
-            : 'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-amber-300 border border-white/10'
-        }`}
-        title="Black Thumbs Up 👍🏿"
-      >
-        <span className={`text-sm transition-transform duration-300 group-hover:scale-125 ${animatingEmoji === 'thumbs_up_dark' ? 'scale-150 animate-bounce' : ''}`}>
-          👍🏿
-        </span>
-        <span className="px-1.5 py-0.5 rounded-md bg-black/40 text-[10px] font-mono font-bold text-amber-200/90 border border-white/5">
-          {reactions.thumbsUpDarkCount.toLocaleString()}
-        </span>
-      </button>
-
-      {/* Black Thumbs Down 👎🏿 */}
-      <button
-        type="button"
-        data-reaction-pill="true"
-        data-reaction-active={reactions.hasThumbsDownDark ? 'true' : undefined}
-        onClick={(e) => handleToggle('thumbs_down_dark', e)}
-        className={`group flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
-          reactions.hasThumbsDownDark
-            ? 'bg-neutral-800 text-white border-2 border-neutral-500 shadow-md scale-105'
-            : 'bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white border border-white/10'
-        }`}
-        title="Black Thumbs Down 👎🏿"
-      >
-        <span className={`text-sm transition-transform duration-300 group-hover:scale-125 ${animatingEmoji === 'thumbs_down_dark' ? 'scale-150 animate-bounce' : ''}`}>
-          👎🏿
-        </span>
-        <span className="px-1.5 py-0.5 rounded-md bg-black/40 text-[10px] font-mono font-bold text-neutral-300 border border-white/5">
-          {reactions.thumbsDownDarkCount.toLocaleString()}
-        </span>
-      </button>
+    <div
+      data-reaction-group="true"
+      className="relative flex items-center gap-2.5 flex-wrap"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {visibleStandard.map((meta) => {
+        const { count, active } = getReactionStat(reactions, meta.type);
+        const stateClass = active
+          ? `${meta.activeClass} border-2 scale-105`
+          : count > 0
+            ? `${meta.populatedClass} border`
+            : `${meta.idleClass} border`;
+        return (
+          <button
+            key={meta.type}
+            type="button"
+            data-reaction-pill="true"
+            data-reaction-active={active ? 'true' : undefined}
+            onClick={(e) => handleToggle(meta.type, e)}
+            className={`group flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${stateClass}`}
+            title={buildReactionTooltip(meta, count, reactions.reactorsByType?.[meta.type])}
+          >
+            <span
+              className={`text-sm transition-transform duration-300 group-hover:scale-125 ${
+                animatingEmoji === meta.type ? 'scale-150 animate-bounce' : ''
+              }`}
+            >
+              {meta.emoji}
+            </span>
+            {meta.shortLabel && (
+              <span className="uppercase text-[11px] font-black">{meta.shortLabel}</span>
+            )}
+            <span
+              className={`px-1.5 py-0.5 rounded-md bg-black/40 text-[10px] font-mono font-bold border border-white/10 ${
+                count > 0 || active ? meta.countTextClass : 'text-neutral-300'
+              }`}
+            >
+              {count.toLocaleString()}
+            </span>
+          </button>
+        );
+      })}
 
       {/* Emoji picker trigger */}
       <div className="relative">
@@ -517,30 +570,12 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
             setShowEmojiPicker((p) => !p);
           }}
           className="p-2 rounded-full bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-brand-gold border border-white/10 transition-colors cursor-pointer"
-          title="More reaction emojis"
+          title="More reaction emojis (👍, 👎, 👏, 💯)"
         >
           <SmilePlus className="w-4 h-4 text-brand-gold" />
         </button>
 
-        {showEmojiPicker && (
-          <div
-            ref={pickerRef}
-            data-emoji-popover="true"
-            className="absolute bottom-full right-0 mb-2 p-2.5 rounded-2xl bg-neutral-900/98 border border-brand-gold/40 shadow-2xl backdrop-blur-xl flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
-          >
-            {EXTENDED_EMOJI_MENU.map((item) => (
-              <button
-                key={item.type}
-                type="button"
-                onClick={(e) => handleToggle(item.type, e)}
-                className="p-2 rounded-xl hover:bg-white/15 text-base transition-all hover:scale-125 cursor-pointer"
-                title={item.label}
-              >
-                <span>{item.emoji}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        {showEmojiPicker && renderEmojiPopover('p-2 text-base')}
       </div>
 
       {/* Universal Favorite Toggle (Synced to Library) */}
@@ -560,7 +595,11 @@ export const ReactionButtons: React.FC<ReactionButtonsProps> = ({
           className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-neutral-300 hover:text-white transition-all shadow-sm cursor-pointer"
           title="Share link"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Share2 className="w-3.5 h-3.5 text-neutral-400" />}
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-green-400" />
+          ) : (
+            <Share2 className="w-3.5 h-3.5 text-neutral-400" />
+          )}
           <span>{copied ? 'Copied' : 'Share'}</span>
         </button>
       )}

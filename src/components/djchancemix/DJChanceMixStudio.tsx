@@ -29,10 +29,16 @@ import {
   Headphones,
   UserPlus,
   ArrowLeft,
+  MessageSquare,
+  Waves,
+  Radio,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { usePlayer } from '@/lib/player/PlayerContext';
 import { AuthModal } from '@/components/auth/AuthModal';
+import { ReactionButtons } from '@/components/social/ReactionButtons';
+import { UniversalDiscussionModal } from '@/components/social/UniversalDiscussionModal';
+import { SocialCommentService, buildCanonicalContentKey } from '@/lib/social/SocialCommentService';
 import {
   GUEST_SHARED_PLAYLIST_GATE_MESSAGE,
   MAX_GUEST_SHARED_LISTENS,
@@ -118,7 +124,12 @@ export const DJChanceMixStudio: React.FC = () => {
   const [sharedGuestState, setSharedGuestState] = useState<SharedPlaylistGuestState | null>(null);
   const [showGuestSignupModal, setShowGuestSignupModal] = useState(false);
   const [sharedPlaylistLoading, setSharedPlaylistLoading] = useState(false);
+  const [showSharedDiscussion, setShowSharedDiscussion] = useState(false);
+  const [sharedCommentCount, setSharedCommentCount] = useState(0);
 
+  const isSharedLinkArrival = Boolean(
+    searchParams?.get('shared') === '1' || searchParams?.get('from') === 'shared'
+  );
   const sharedPlaylistScopeId = !isAuthenticated
     ? initialPlaylistParam || storedSharedPlaylistId || null
     : null;
@@ -342,7 +353,10 @@ export const DJChanceMixStudio: React.FC = () => {
             configRef.current.defaultMode
           );
           setPlaylistMixSettings(plSet);
-          engineRef.current.setMode(plSet.autoMixEnabled ? plSet.mixingMode : 'original');
+          // Shared receivers get AI AutoMix armed by default for an instant VIP club-mixing experience
+          const desiredMode =
+            plSet.autoMixEnabled && plSet.mixingMode !== 'original' ? plSet.mixingMode : 'automix';
+          engineRef.current.setMode(desiredMode);
           sanitizeSingletonDecksForSharedPlaylist(plTracks);
         } else {
           // Shared playlist still fetching from server: clear decks so ZERO unrelated platform audio can leak!
@@ -373,7 +387,23 @@ export const DJChanceMixStudio: React.FC = () => {
         setQueue(nextQueue);
         const plSet = DJChanceMixConfigService.getPlaylistSettings(pl.id, configRef.current.defaultMode);
         setPlaylistMixSettings(plSet);
-        engineRef.current.setMode(plSet.autoMixEnabled ? plSet.mixingMode : 'original');
+        const targetMode = isSharedLinkArrival
+          ? plSet.autoMixEnabled && plSet.mixingMode !== 'original'
+            ? plSet.mixingMode
+            : 'automix'
+          : plSet.autoMixEnabled
+            ? plSet.mixingMode
+            : 'original';
+        engineRef.current.setMode(targetMode);
+        if (nextQueue[0]) {
+          void engineRef.current.loadTrackOnDeck(
+            engineRef.current.getSnapshot().activeDeck,
+            nextQueue[0],
+            { autoplay: false }
+          );
+          const second = nextQueue.find((t, idx) => idx > 0 && t.id !== nextQueue[0].id) || null;
+          void engineRef.current.preloadNextTrack(second, { allowDuplicateOfActive: false });
+        }
         return;
       }
 
@@ -401,6 +431,17 @@ export const DJChanceMixStudio: React.FC = () => {
           });
       }
     } else {
+      if (initialPlaylistParam && !PlaylistService.getPlaylistById(initialPlaylistParam).playlist) {
+        setSharedPlaylistLoading(true);
+        void PlaylistService.fetchPlaylistFromServer(initialPlaylistParam)
+          .catch(() => null)
+          .finally(() => {
+            if (!cancelled) {
+              setSharedPlaylistLoading(false);
+              hydrateFromLatest();
+            }
+          });
+      }
       void PlaylistService.syncFromServer(false).then(() => {
         if (!cancelled) hydrateFromLatest();
       });
@@ -418,7 +459,13 @@ export const DJChanceMixStudio: React.FC = () => {
       unsubCat();
       unsubPl();
     };
-  }, [initialPlaylistParam, isSharedPlaylistGuest, sharedPlaylistScopeId, refreshCatalogAndPlaylists]);
+  }, [
+    initialPlaylistParam,
+    isSharedLinkArrival,
+    isSharedPlaylistGuest,
+    sharedPlaylistScopeId,
+    refreshCatalogAndPlaylists,
+  ]);
 
   /**
    * Resolves the NEXT DISTINCT track in the playlist/queue.
@@ -923,14 +970,14 @@ export const DJChanceMixStudio: React.FC = () => {
           { src: absCover, sizes: '512x512' },
         ],
       });
-    } catch {}
+    } catch { }
   }, [mediaSessionTrack?.id, mediaSessionTrack?.title, mediaSessionTrack?.artistName, mediaSessionTrack?.coverUrl, activePlaylistName]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('mediaSession' in navigator) || !mediaSessionTrack) return;
     try {
       navigator.mediaSession.playbackState = mediaSessionPlaying ? 'playing' : 'paused';
-    } catch {}
+    } catch { }
   }, [mediaSessionPlaying, mediaSessionTrack?.id]);
 
   useEffect(() => {
@@ -954,7 +1001,7 @@ export const DJChanceMixStudio: React.FC = () => {
           playbackRate: d.playbackRate || 1,
           position: Math.min(Math.max(0, d.currentTime || 0), d.duration),
         });
-      } catch {}
+      } catch { }
     }
   }, [snapshot, mediaSessionTrack, mediaSessionPlaying]);
 
@@ -963,7 +1010,7 @@ export const DJChanceMixStudio: React.FC = () => {
     const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
       try {
         navigator.mediaSession.setActionHandler(action, handler);
-      } catch {}
+      } catch { }
     };
     setHandler('play', () => {
       void playPauseRef.current();
@@ -1136,6 +1183,30 @@ export const DJChanceMixStudio: React.FC = () => {
     () => (activePlaylistId ? playlists.find((p) => p.id === activePlaylistId) || null : null),
     [activePlaylistId, playlists]
   );
+
+  const spotlightPlaylistId =
+    sharedPlaylistScopeId || (isSharedLinkArrival ? activePlaylistId || initialPlaylistParam : null);
+  const showSharedVipBooth = Boolean(
+    (isSharedPlaylistGuest && sharedPlaylistScopeId) || (isSharedLinkArrival && spotlightPlaylistId)
+  );
+  const spotlightCanonicalKey = useMemo(
+    () => (activePlaylistName ? buildCanonicalContentKey('playlist', activePlaylistName) : undefined),
+    [activePlaylistName]
+  );
+
+  useEffect(() => {
+    if (!spotlightPlaylistId) {
+      setSharedCommentCount(0);
+      return;
+    }
+    const syncComments = () => {
+      setSharedCommentCount(
+        SocialCommentService.getCommentCount(spotlightPlaylistId, spotlightCanonicalKey)
+      );
+    };
+    syncComments();
+    return SocialCommentService.subscribeAll(syncComments);
+  }, [spotlightPlaylistId, spotlightCanonicalKey]);
 
   // STRICT OWNER-ONLY CHECK: only the owner of the playlist can make changes to the playlist!
   const canManageActivePlaylist = useMemo(() => {
@@ -1439,63 +1510,173 @@ export const DJChanceMixStudio: React.FC = () => {
         </div>
       )}
 
-      {/* Shared Playlist 2-Listen Guest Preview Banner */}
-      {isSharedPlaylistGuest && sharedPlaylistScopeId && (
-        <div className="rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-[#1c1238]/95 via-[#140e28]/95 to-[#1f1608]/95 border border-brand-gold/45 shadow-[0_0_28px_rgba(245,195,68,0.18)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-brand-gold/15 border border-brand-gold/40 flex items-center justify-center shrink-0">
-              <Headphones className="w-5 h-5 text-brand-gold" />
-            </div>
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand-gold/20 border border-brand-gold/40 text-brand-gold text-[10px] font-black uppercase tracking-widest">
-                  <Lock className="w-3 h-3" />
-                  <span>Shared Playlist DJChanceMix Preview</span>
-                </span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                    sharedGuestState?.limitReached
-                      ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
-                      : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
-                  }`}
-                >
-                  {sharedGuestState?.limitReached
-                    ? `0 of ${MAX_GUEST_SHARED_LISTENS} Free Listens Left — Account Required`
-                    : `${sharedGuestState?.listensRemaining ?? MAX_GUEST_SHARED_LISTENS} of ${MAX_GUEST_SHARED_LISTENS} Free Listens Remaining${
-                        sharedGuestState?.inProgressListen ? ' · Listen Active' : ''
-                      }`}
-                </span>
+      {/* VIP Shared Playlist DJChanceMix Experience Spotlight */}
+      {showSharedVipBooth && spotlightPlaylistId && (
+        <section className="relative overflow-hidden rounded-3xl p-5 sm:p-6 bg-gradient-to-br from-[#1f113d]/95 via-[#120d26]/95 to-[#231807]/95 border border-brand-gold/50 shadow-[0_0_45px_rgba(245,195,68,0.22)] space-y-4">
+          <div className="pointer-events-none absolute -top-20 -right-16 w-64 h-64 rounded-full bg-brand-gold/10 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-24 -left-12 w-64 h-64 rounded-full bg-brand-purple/20 blur-3xl" />
+
+          <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            {/* Left: Shared Playlist Cover Art + Title + Curator + Live Status */}
+            <div className="flex items-start sm:items-center gap-4 min-w-0">
+              <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 border-brand-gold/60 shrink-0 bg-neutral-900 shadow-[0_0_24px_rgba(245,195,68,0.3)]">
+                {activePlaylistObject?.coverUrl || queue[0]?.coverUrl ? (
+                  <Image
+                    src={activePlaylistObject?.coverUrl || queue[0]?.coverUrl || '/images/studio_cover.jpg'}
+                    alt={activePlaylistName}
+                    fill
+                    unoptimized
+                    className="object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center">
+                    <Disc3 className="w-9 h-9 text-brand-gold animate-spin-slow" />
+                  </div>
+                )}
+                {snapshot.isPlaying && (
+                  <div className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/80 border border-brand-gold flex items-center justify-center">
+                    <Disc3 className="w-3.5 h-3.5 text-brand-gold animate-spin" />
+                  </div>
+                )}
               </div>
-              <p className="text-sm font-black text-white truncate">
-                {sharedPlaylistLoading ? 'Loading shared playlist...' : activePlaylistName}
-                {queue.length > 0 ? ` (${queue.length} ${queue.length === 1 ? 'track' : 'tracks'})` : ''}
-              </p>
-              <p className="text-xs text-neutral-300 leading-relaxed">
-                {sharedGuestState?.limitReached
-                  ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE
-                  : 'You can mix, scratch, and apply Echo FX exclusively to the songs inside this shared playlist during your 2 free listens. Create a free account anytime to unlock unlimited listens and the full ChanceTEK One catalog.'}
-              </p>
+
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand-gold/20 border border-brand-gold/50 text-brand-gold text-[10px] font-black uppercase tracking-widest">
+                    <Radio className="w-3 h-3 animate-pulse" />
+                    <span>Shared Playlist · Live in DJChanceMix</span>
+                  </span>
+
+                  {isSharedPlaylistGuest ? (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${sharedGuestState?.limitReached
+                          ? 'bg-rose-500/20 border-rose-400/45 text-rose-200'
+                          : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                        }`}
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>
+                        {sharedGuestState?.limitReached
+                          ? `0 of ${MAX_GUEST_SHARED_LISTENS} Free Listens Left — Account Required`
+                          : `${sharedGuestState?.listensRemaining ?? MAX_GUEST_SHARED_LISTENS} of ${MAX_GUEST_SHARED_LISTENS} Free Listens Remaining${sharedGuestState?.inProgressListen ? ' · Listen Active' : ''
+                          }`}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono font-bold">
+                      <Sparkles className="w-3 h-3" />
+                      <span>Unlimited Member Booth</span>
+                    </span>
+                  )}
+                </div>
+
+                <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight truncate">
+                  {sharedPlaylistLoading ? 'Loading shared playlist...' : activePlaylistName}
+                </h2>
+
+                <p className="text-xs text-neutral-300 leading-relaxed">
+                  {activePlaylistObject?.ownerName ? (
+                    <>
+                      Shared by <span className="text-brand-gold font-bold">{activePlaylistObject.ownerName}</span> ·{' '}
+                    </>
+                  ) : null}
+                  <span className="font-mono text-cyan-300 font-bold">
+                    {queue.length} {queue.length === 1 ? 'track' : 'tracks'}
+                  </span>{' '}
+                  {isSharedPlaylistGuest && sharedGuestState?.limitReached
+                    ? `— ${GUEST_SHARED_PLAYLIST_GATE_MESSAGE}`
+                    : 'ready on dual turntables — drop the mix, scratch vinyl, and add beat-synced Echo FX.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Right: 1-Tap Drop the Mix CTA + Account / Tracklist Actions */}
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {isSharedPlaylistGuest && sharedGuestState?.limitReached ? (
+                <button
+                  type="button"
+                  onClick={() => setShowGuestSignupModal(true)}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-[#ffd700] via-[#f59e0b] to-[#fbbf24] text-black text-xs font-black uppercase tracking-wider shadow-[0_0_28px_rgba(245,158,11,0.45)] hover:scale-[1.03] active:scale-95 transition-all cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Create Free Account to Continue</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleMixPlaylistNow(spotlightPlaylistId)}
+                  disabled={queue.length === 0}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-[#ffd700] via-amber-400 to-amber-500 text-black text-xs font-black uppercase tracking-wider shadow-[0_0_28px_rgba(245,195,68,0.5)] hover:scale-[1.03] active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+                >
+                  <Zap className="w-4 h-4 fill-current" />
+                  <span>{snapshot.isPlaying ? 'Restart Live Mix' : 'Drop the Mix — Play Live'}</span>
+                </button>
+              )}
+
+              {isSharedPlaylistGuest && !sharedGuestState?.limitReached && (
+                <button
+                  type="button"
+                  onClick={() => setShowGuestSignupModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-brand-gold/15 hover:bg-brand-gold/25 border border-brand-gold/45 text-brand-gold text-xs font-extrabold transition-all cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Create Free Account</span>
+                </button>
+              )}
+
+              <Link
+                href={`/playlists/${encodeURIComponent(spotlightPlaylistId)}?shared=1&view=playlist`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-bold transition-all"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-brand-gold" />
+                <span>Tracklist View</span>
+              </Link>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Link
-              href={`/playlists/${encodeURIComponent(sharedPlaylistScopeId)}?shared=1`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-bold transition-all"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 text-brand-gold" />
-              <span>Shared Playlist</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => setShowGuestSignupModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#ffd700] via-[#f59e0b] to-[#fbbf24] text-black text-xs font-black uppercase tracking-wider shadow-[0_0_20px_rgba(245,158,11,0.35)] hover:scale-[1.03] transition-transform cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Create Free Account</span>
-            </button>
+          {/* Interactive VIP Booth Highlights + Live Global Reactions & Comments */}
+          <div className="relative pt-3 border-t border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-200">
+                <Disc3 className="w-3.5 h-3.5 text-brand-gold" />
+                <span><strong className="text-white">Touch &amp; Scratch</strong> spinning vinyl platters</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-200">
+                <Waves className="w-3.5 h-3.5 text-cyan-300" />
+                <span><strong className="text-white">Beat-Synced Echo FX</strong> &amp; 1-Tap Echo Out</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-neutral-200">
+                <Headphones className="w-3.5 h-3.5 text-brand-neon" />
+                <span><strong className="text-white">6 AI Mixing Modes</strong> armed below</span>
+              </span>
+            </div>
+
+            {/* Live Global Playlist Emoji Reactions & Comments (visible to signed-in & shared guests alike!) */}
+            <div className="flex flex-wrap items-center gap-2">
+              <ReactionButtons
+                contentId={spotlightPlaylistId}
+                contentKey={spotlightCanonicalKey}
+                contentType="playlist"
+                contentTitle={activePlaylistName}
+                contextLocation="DJChanceMix Shared Booth"
+                variant="compact"
+                showShare={false}
+              />
+              <button
+                type="button"
+                onClick={() => setShowSharedDiscussion(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-brand-gold/15 border border-white/15 hover:border-brand-gold/45 text-neutral-200 hover:text-brand-gold text-xs font-bold transition-all cursor-pointer"
+                title="View & join live playlist comments"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-brand-gold" />
+                <span>Comments</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-brand-gold/20 text-brand-gold font-mono text-[10px] font-black">
+                  {sharedCommentCount}
+                </span>
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
       )}
 
       {/* 1. DJChanceMix Hero Header */}
@@ -2167,6 +2348,25 @@ export const DJChanceMixStudio: React.FC = () => {
           setPendingDeleteIndex(null);
         }}
       />
+
+      {/* Shared Playlist Live Discussion Drawer inside DJChanceMix */}
+      {showSharedDiscussion && spotlightPlaylistId && (
+        <UniversalDiscussionModal
+          isOpen={showSharedDiscussion}
+          onClose={() => setShowSharedDiscussion(false)}
+          contentId={spotlightPlaylistId}
+          contentKey={spotlightCanonicalKey}
+          contentType="playlist"
+          contentTitle={activePlaylistName}
+          contentSubtitle={
+            activePlaylistObject?.ownerName
+              ? `Shared Playlist curated by ${activePlaylistObject.ownerName}`
+              : 'Shared Playlist Live Discussion'
+          }
+          coverUrl={activePlaylistObject?.coverUrl || queue[0]?.coverUrl}
+          badgeLabel="Shared Playlist"
+        />
+      )}
 
       {/* Shared Playlist 2-Listen Gate — Account Creation Modal */}
       <AuthModal

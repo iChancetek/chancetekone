@@ -295,7 +295,7 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
       const minutes = Math.floor(diff / 60000);
       if (minutes < 1) return 'Just now';
       if (minutes < 60) return `${minutes}m ago`;
-      const hours = Math.floor(minutes / 3600000);
+      const hours = Math.floor(diff / 3600000);
       if (hours < 24) return `${hours}h ago`;
       const days = Math.floor(hours / 24);
       if (days < 7) return `${days}d ago`;
@@ -543,12 +543,14 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                           onClick={(e) => handleToggleReaction(comment.id, emoji.key, e)}
                           className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${hasReacted
                             ? emoji.activeColor
-                            : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
+                            : count > 0
+                              ? 'bg-brand-gold/15 hover:bg-brand-gold/25 border-brand-gold/40 text-amber-200 shadow-[0_0_8px_rgba(245,195,68,0.18)]'
+                              : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
                             }`}
-                          title={`React with ${emoji.label}`}
+                          title={count > 0 ? `${emoji.label} (${count})` : `React with ${emoji.label}`}
                         >
                           <span className="text-xs">{emoji.icon}</span>
-                          {count > 0 && <span className="font-mono text-[11px]">{count}</span>}
+                          {count > 0 && <span className="font-mono text-[11px] font-bold">{count}</span>}
                         </button>
                       );
                     })}
@@ -746,11 +748,14 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                                       onClick={(e) => handleToggleReaction(reply.id, emoji.key, e)}
                                       className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all cursor-pointer ${hasReacted
                                         ? emoji.activeColor
-                                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300'
+                                        : count > 0
+                                          ? 'bg-brand-gold/15 hover:bg-brand-gold/25 border-brand-gold/40 text-amber-200'
+                                          : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300'
                                         }`}
+                                      title={`${emoji.label} (${count})`}
                                     >
                                       <span>{emoji.icon}</span>
-                                      {count > 0 && <span className="font-mono">{count}</span>}
+                                      {count > 0 && <span className="font-mono font-bold">{count}</span>}
                                     </button>
                                   );
                                 })}

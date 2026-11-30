@@ -93,6 +93,38 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
   const canManage = Boolean(isOwner);
 
   const [sharedGuestState, setSharedGuestState] = useState<SharedPlaylistGuestState | null>(null);
+  const [playlistCommentCount, setPlaylistCommentCount] = useState<number>(0);
+
+  // When a receiver opens a shared playlist link (`/playlists/[id]?shared=1`), open directly
+  // in DJChanceMix by default for the full dual-turntable experience (unless `?view=playlist` was chosen).
+  useEffect(() => {
+    if (typeof window === 'undefined' || !resolvedParams.id) return;
+    const params = new URLSearchParams(window.location.search || '');
+    const isSharedLink = params.get('shared') === '1' || params.get('from') === 'shared';
+    const wantsTracklistView = params.get('view') === 'playlist';
+    if (isSharedLink && !wantsTracklistView) {
+      if (!isAuthenticated) {
+        markSharedPlaylistArrival(resolvedParams.id, playlist?.name);
+      }
+      router.replace(
+        `/djchancemix?playlist=${encodeURIComponent(resolvedParams.id)}&shared=1`
+      );
+    }
+  }, [resolvedParams.id, isAuthenticated, playlist?.name, router]);
+
+  // Keep playlist discussion thread count live as cloud comments arrive across devices
+  useEffect(() => {
+    if (!playlist) {
+      setPlaylistCommentCount(0);
+      return;
+    }
+    const plKey = buildCanonicalContentKey('playlist', playlist.name);
+    const syncCount = () => {
+      setPlaylistCommentCount(SocialCommentService.getCommentCount(playlist.id, plKey));
+    };
+    syncCount();
+    return SocialCommentService.subscribeAll(syncCount);
+  }, [playlist?.id, playlist?.name]);
 
   // Track shared playlist guest arrival & keep live 2-listen remaining banner synced
   useEffect(() => {
@@ -592,7 +624,6 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
 
               {(() => {
                 const plKey = buildCanonicalContentKey('playlist', playlist.name);
-                const count = SocialCommentService.getCommentCount(playlist.id, plKey);
                 return (
                   <>
                     <ReactionButtons
@@ -612,10 +643,10 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                         if (elem) elem.scrollIntoView({ behavior: 'smooth' });
                       }}
                       className="flex items-center gap-2 px-4 py-3 rounded-full bg-white/5 hover:bg-brand-gold/15 border border-white/10 hover:border-brand-gold/40 text-neutral-200 hover:text-brand-gold text-xs font-bold transition-all cursor-pointer shadow-sm"
-                      title={`${count} Discussion Comments & Threads`}
+                      title={`${playlistCommentCount} Discussion Comments & Threads`}
                     >
                       <MessageSquare className="w-4 h-4 text-brand-gold" />
-                      <span className="font-mono text-brand-gold font-black">{count}</span>
+                      <span className="font-mono text-brand-gold font-black">{playlistCommentCount}</span>
                       <span className="hidden sm:inline">Threads</span>
                     </button>
                   </>
@@ -878,11 +909,49 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                           <span className="text-brand-gold font-bold">Moving...</span>
                         )}
                       </div>
+                      {/* Mobile-visible live emoji reactions per song */}
+                      <div
+                        className="flex md:hidden items-center pt-1.5"
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <ReactionButtons
+                          contentId={item.mediaId}
+                          contentKey={buildCanonicalContentKey(
+                            item.mediaType === 'music' ? 'song' : item.mediaType,
+                            item.title,
+                            item.artistName
+                          )}
+                          contentType={item.mediaType}
+                          contentTitle={item.title}
+                          contextLocation="Playlist Song Row"
+                          variant="minimal"
+                          showShare={false}
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  {/* Right: Duration & Reorder/Remove Controls */}
-                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                  {/* Right: Live Emoji Reactions, Duration & Reorder/Remove Controls */}
+                  <div
+                    className="flex items-center gap-2 sm:gap-3 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <div className="hidden md:flex items-center">
+                      <ReactionButtons
+                        contentId={item.mediaId}
+                        contentKey={buildCanonicalContentKey(
+                          item.mediaType === 'music' ? 'song' : item.mediaType,
+                          item.title,
+                          item.artistName
+                        )}
+                        contentType={item.mediaType}
+                        contentTitle={item.title}
+                        contextLocation="Playlist Song Row"
+                        variant="minimal"
+                        showShare={false}
+                      />
+                    </div>
+
                     <span className="text-xs font-mono text-neutral-400 w-12 text-right">
                       {formatDuration(item.duration)}
                     </span>

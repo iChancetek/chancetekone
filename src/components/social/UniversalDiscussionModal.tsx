@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import { X, MessageSquare, Disc3, ExternalLink } from 'lucide-react';
@@ -31,6 +31,17 @@ export const UniversalDiscussionModal: React.FC<UniversalDiscussionModalProps> =
   coverUrl,
   badgeLabel,
 }) => {
+  const [commentCount, setCommentCount] = useState<number>(() =>
+    SocialCommentService.getCommentCount(contentId, contentKey)
+  );
+
+  useEffect(() => {
+    const sync = () => setCommentCount(SocialCommentService.getCommentCount(contentId, contentKey));
+    sync();
+    const unsub = SocialCommentService.subscribeAll(sync);
+    return () => unsub();
+  }, [contentId, contentKey]);
+
   // Close on Escape key
   useEffect(() => {
     if (!isOpen) return;
@@ -42,8 +53,6 @@ export const UniversalDiscussionModal: React.FC<UniversalDiscussionModalProps> =
   }, [isOpen, onClose]);
 
   if (!isOpen || typeof document === 'undefined') return null;
-
-  const commentCount = SocialCommentService.getCommentCount(contentId, contentKey);
 
   return createPortal(
     <div

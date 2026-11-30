@@ -547,7 +547,7 @@ export function resolveShareMetadata(input: ShareableInput): ResolvedShareMetada
       relativePath = `/albums/${effectiveId}`;
       break;
     case 'playlist':
-      relativePath = `/playlists/${effectiveId}`;
+      relativePath = `/djchancemix?playlist=${encodeURIComponent(effectiveId)}&shared=1`;
       break;
     case 'project': {
       const projHash = effectiveId === 'return-of-the-break-beats' ? 'project-1' : effectiveId.startsWith('project-') ? effectiveId : `project-${effectiveId}`;
@@ -643,11 +643,13 @@ export function resolveShareMetadataById(type: ShareContentType, id: string): Re
     const relPath =
       type === 'song' || type === 'beat'
         ? `/share/track/${encodeURIComponent(id)}`
-        : type === 'project'
-          ? `/projects#${id}`
-          : type === 'merch'
-            ? `/merch/${id}`
-            : `/${type}s/${id}`;
+        : type === 'playlist'
+          ? `/djchancemix?playlist=${encodeURIComponent(id)}&shared=1`
+          : type === 'project'
+            ? `/projects#${id}`
+            : type === 'merch'
+              ? `/merch/${id}`
+              : `/${type}s/${id}`;
     const canonicalUrl = `https://chancetekone.us${relPath}`;
     const encodedUrl = encodeURIComponent(canonicalUrl);
     return {

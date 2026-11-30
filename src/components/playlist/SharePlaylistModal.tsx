@@ -59,14 +59,15 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
     window.location.hostname === '127.0.0.1' ||
     window.location.hostname.endsWith('.local')
   );
-  // Canonical public share URL carrying `?shared=1` so unauthenticated listeners get
-  // 2 free listens of this playlist + scoped DJChanceMix access before creating an account:
+  // Canonical public share URL defaults directly into DJChanceMix with `?playlist=<id>&shared=1`
+  // so receivers land straight in the live dual-turntable DJ booth (with 2 free listens & strict
+  // shared-playlist music isolation for unauthenticated guests):
   const publicShareUrl = isLocalhost
-    ? `https://chancetekone.us/playlists/${playlist.id}?shared=1`
-    : `${origin}/playlists/${playlist.id}?shared=1`;
+    ? `https://chancetekone.us/djchancemix?playlist=${encodeURIComponent(playlist.id)}&shared=1`
+    : `${origin}/djchancemix?playlist=${encodeURIComponent(playlist.id)}&shared=1`;
   const shareUrl = publicShareUrl;
-  const shareText = `Listen to "${playlist.name}" on ChanceTEK One: ${playlist.description || 'Curated music and media crate.'}`;
-  const textMessageBody = `Listen to "${playlist.name}" on ChanceTEK One!\n\n${playlist.description || 'Curated music and media crate.'}\n\nStream crate here:\n${publicShareUrl}`;
+  const shareText = `Mix & listen to "${playlist.name}" live in DJChanceMix on ChanceTEK One: ${playlist.description || 'Curated music crate ready to spin, scratch, and auto-mix.'}`;
+  const textMessageBody = `Mix & listen to "${playlist.name}" live in DJChanceMix on ChanceTEK One!\n\n${playlist.description || 'Curated music crate ready to spin, scratch, and auto-mix.'}\n\nOpen live DJ booth:\n${publicShareUrl}`;
 
   const showToast = (msg: string) => {
     setShareNotice(msg);
@@ -81,7 +82,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const handleTextMessageShare = () => {
     PlaylistService.recordPlaylistShare(playlist.id);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(textMessageBody).catch(() => {});
+      navigator.clipboard.writeText(textMessageBody).catch(() => { });
     }
     setCopiedTextMsg(true);
     setTimeout(() => setCopiedTextMsg(false), 3000);
@@ -89,7 +90,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
     const encoded = encodeURIComponent(textMessageBody);
     try {
       window.location.href = isIOS ? `sms:&body=${encoded}` : `sms:?body=${encoded}`;
-    } catch {}
+    } catch { }
   };
 
   const handleCopyLink = async () => {
@@ -121,7 +122,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const handleFamioShare = () => {
     PlaylistService.recordPlaylistShare(playlist.id);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(`${playlist.name} — ChanceTEK One\n${publicShareUrl}`).catch(() => {});
+      navigator.clipboard.writeText(`${playlist.name} — ChanceTEK One\n${publicShareUrl}`).catch(() => { });
     }
     showToast('Copied for Famio.us! Opening famio.us — paste into your post or chat.');
     openSafely(`https://famio.us/?share=${encodeURIComponent(publicShareUrl)}&title=${encodeURIComponent(playlist.name)}`);
@@ -130,7 +131,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const handleMessengerShare = () => {
     PlaylistService.recordPlaylistShare(playlist.id);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(publicShareUrl).catch(() => {});
+      navigator.clipboard.writeText(publicShareUrl).catch(() => { });
     }
     const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
     if (isMobile) {
@@ -155,7 +156,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const handleInstagramShare = () => {
     PlaylistService.recordPlaylistShare(playlist.id);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(publicShareUrl).catch(() => {});
+      navigator.clipboard.writeText(publicShareUrl).catch(() => { });
     }
     showToast('Link copied! Opening Instagram to share via Story, Post, or DM.');
     openSafely('https://www.instagram.com/');
@@ -328,10 +329,10 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
                   fill
                   unoptimized={Boolean(
                     playlist.coverUrl &&
-                      (playlist.coverUrl.startsWith('data:') ||
-                        playlist.coverUrl.startsWith('blob:') ||
-                        playlist.coverUrl.startsWith('http') ||
-                        playlist.coverUrl.startsWith('/api/'))
+                    (playlist.coverUrl.startsWith('data:') ||
+                      playlist.coverUrl.startsWith('blob:') ||
+                      playlist.coverUrl.startsWith('http') ||
+                      playlist.coverUrl.startsWith('/api/'))
                   )}
                   className="object-cover"
                 />
