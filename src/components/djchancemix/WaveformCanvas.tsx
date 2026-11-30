@@ -88,7 +88,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = React.memo(
             scheduleMeasure(150);
           });
           ro.observe(canvas);
-        } catch {}
+        } catch { }
       }
 
       window.addEventListener('orientationchange', onOrientation);
@@ -98,7 +98,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = React.memo(
         if (timer) clearTimeout(timer);
         try {
           ro?.disconnect();
-        } catch {}
+        } catch { }
         window.removeEventListener('orientationchange', onOrientation);
         window.removeEventListener('resize', onOrientation);
       };
@@ -267,9 +267,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = React.memo(
       <canvas
         ref={canvasRef}
         onClick={handleClick}
-        className={`w-full h-[74px] sm:h-[84px] rounded-xl bg-black/55 border border-white/10 block ${
-          onSeek ? 'cursor-pointer' : ''
-        }`}
+        className={`w-full h-[74px] sm:h-[84px] rounded-xl bg-black/55 border border-white/10 block ${onSeek ? 'cursor-pointer' : ''
+          }`}
         aria-label="Audio waveform and beat grid"
       />
     );

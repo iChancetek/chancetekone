@@ -132,7 +132,7 @@ class SocialCommentServiceClass {
             this.notifyAll();
           }
         };
-      } catch (e) {}
+      } catch (e) { }
     }
 
     window.addEventListener('storage', (e) => {
@@ -156,7 +156,7 @@ class SocialCommentServiceClass {
       window.dispatchEvent(
         new CustomEvent('spades_comments_updated', { detail: { timestamp: Date.now() } })
       );
-    } catch (e) {}
+    } catch (e) { }
   }
 
   private notify(contentId: string): void {
@@ -175,7 +175,7 @@ class SocialCommentServiceClass {
     this.globalListeners.forEach((cb) => {
       try {
         cb();
-      } catch (err) {}
+      } catch (err) { }
     });
   }
 
@@ -185,13 +185,13 @@ class SocialCommentServiceClass {
       set.forEach((cb) => {
         try {
           cb(list);
-        } catch (err) {}
+        } catch (err) { }
       });
     });
     this.globalListeners.forEach((cb) => {
       try {
         cb();
-      } catch (err) {}
+      } catch (err) { }
     });
   }
 

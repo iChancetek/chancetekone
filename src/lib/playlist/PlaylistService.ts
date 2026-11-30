@@ -1156,7 +1156,7 @@ export class PlaylistService {
         coverUrl: playlist.coverUrl,
         payload: { ...playlist, isDeleted: false },
       });
-    } catch {}
+    } catch { }
 
     // Audit logging
     try {
@@ -1405,7 +1405,7 @@ export class PlaylistService {
         parentId: playlist.id,
         parentName: playlist.name,
       });
-    } catch {}
+    } catch { }
 
     return { success: true };
   }
