@@ -12,12 +12,18 @@ import { useAuth, getActiveSession } from '@/lib/auth/AuthContext';
 import { AdminUserManager } from '@/lib/admin/AdminUserManager';
 import { AuthModal } from '@/components/auth/AuthModal';
 import {
+  GUEST_SHARED_PLAYLIST_GATE_MESSAGE,
   GUEST_SIGNUP_GATE_MESSAGE,
+  beginSharedPlaylistListen,
   buildGuestSignupRedirectUrl,
   clearGuestSharedSession,
+  completeSharedPlaylistListen,
   consumeGuestPreviewListen,
   getGuestPreviewState,
+  getSharedPlaylistPreviewState,
   isSharedMusicGuestSession,
+  isSharedPlaylistGuestSession,
+  markSharedPlaylistArrival,
 } from '@/lib/auth/guestPreviewGate';
 import { HistoryService, resolveHistoryUserId } from '@/lib/history/HistoryService';
 import { FavoritesService } from '@/lib/favorites/FavoritesService';
@@ -208,11 +214,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [isAuthGateModalOpen, setIsAuthGateModalOpen] = useState(false);
   const [authGateActionName, setAuthGateActionName] = useState('stream music and video');
   const guestActiveTrackIdRef = useRef<string | null>(null);
+  const activeSharedPlaylistIdRef = useRef<string | null>(null);
+  const activeSharedPlaylistTrackIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (profile || user || isAdmin || isSuperUser || isDemo) {
       clearGuestSharedSession();
       guestActiveTrackIdRef.current = null;
+      activeSharedPlaylistIdRef.current = null;
+      activeSharedPlaylistTrackIdsRef.current.clear();
     }
   }, [profile, user, isAdmin, isSuperUser, isDemo]);
 
@@ -258,7 +268,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [profile, user, isAdmin, isSuperUser, isDemo]);
 
   const triggerGuestSignupGate = useCallback(
-    (trackId?: string, redirectToSignup = false) => {
+    (trackId?: string, redirectToSignup = false, playlistId?: string) => {
       if (audioRef.current) {
         try {
           audioRef.current.pause();
@@ -268,9 +278,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       guestActiveTrackIdRef.current = null;
       if (redirectToSignup) {
         setIsAuthGateModalOpen(false);
-        router.push(buildGuestSignupRedirectUrl(trackId));
+        router.push(buildGuestSignupRedirectUrl(trackId, playlistId, playlistId ? 'playlist' : undefined));
       } else {
-        setAuthGateActionName(GUEST_SIGNUP_GATE_MESSAGE);
+        setAuthGateActionName(playlistId ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE : GUEST_SIGNUP_GATE_MESSAGE);
         setIsAuthGateModalOpen(true);
       }
     },
@@ -296,6 +306,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   /**
    * Authorizes music track playback:
    * - Authenticated members & admins: unlimited playback.
+   * - Visitors without an account listening to a shared playlist: 2 full playlist listens
+   *   (tracks belonging strictly to that shared playlist play smoothly without counting per-song).
    * - Visitors without an account who opened a shared music link: 2-listen guest preview gate,
    *   then automatic sign-up redirect with the required guest sign-up message.
    * - Other unauthenticated visitors: immediate sign-up modal prompt.
@@ -304,6 +316,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (track: Track): boolean => {
       if (checkIsMemberOrAdmin()) {
         return true;
+      }
+
+      // Shared Playlist 2-listen authorization: allow songs belonging to the active shared playlist
+      const sharedPlId = activeSharedPlaylistIdRef.current;
+      if (sharedPlId && activeSharedPlaylistTrackIdsRef.current.has(track.id)) {
+        const attempt = beginSharedPlaylistListen(sharedPlId);
+        if (attempt.allowed) {
+          guestActiveTrackIdRef.current = track.id;
+          return true;
+        }
+        triggerGuestSignupGate(track.id, true, sharedPlId);
+        return false;
       }
 
       if (isSharedMusicGuestSession()) {
@@ -972,8 +996,31 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     }
 
-    // Enforce 2-listen guest preview gate when a guest finishes a track
+    // Enforce 2-listen guest preview gate when a guest finishes a track or shared playlist
     if (!checkIsMemberOrAdmin()) {
+      const sharedPlId = activeSharedPlaylistIdRef.current;
+      if (sharedPlId) {
+        const remainingInSharedPlaylist = queueRef.current.filter((t) =>
+          activeSharedPlaylistTrackIdsRef.current.has(t.id)
+        );
+        if (remainingInSharedPlaylist.length > 0) {
+          // Continue playing remaining songs within the current shared playlist listen
+          queueRef.current = remainingInSharedPlaylist;
+          setQueue(remainingInSharedPlaylist);
+          playNextRef.current?.();
+          return;
+        }
+
+        // Completed a full playthrough of the shared playlist!
+        guestActiveTrackIdRef.current = null;
+        setIsPlaying(false);
+        const state = completeSharedPlaylistListen(sharedPlId);
+        if (state.limitReached) {
+          triggerGuestSignupGate(track?.id, true, sharedPlId);
+        }
+        return;
+      }
+
       guestActiveTrackIdRef.current = null;
       setIsPlaying(false);
       const preview = getGuestPreviewState();
@@ -1397,7 +1444,24 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const playPlaylist = (playlist: Playlist, startIndex = 0, shuffle = false) => {
-    if (!requireStreamAuth('stream playlists')) return;
+    const isMember = checkIsMemberOrAdmin();
+    if (!isMember) {
+      const isShareablePlaylist =
+        playlist.visibility === 'public' ||
+        playlist.visibility === 'unlisted' ||
+        isSharedPlaylistGuestSession(playlist.id);
+      if (!isShareablePlaylist) {
+        if (!requireStreamAuth('stream playlists')) return;
+      } else {
+        markSharedPlaylistArrival(playlist.id, playlist.name);
+        const attempt = beginSharedPlaylistListen(playlist.id, playlist.name);
+        if (!attempt.allowed) {
+          triggerGuestSignupGate(undefined, true, playlist.id);
+          return;
+        }
+        activeSharedPlaylistIdRef.current = playlist.id;
+      }
+    }
     if (!playlist.items || playlist.items.length === 0) return;
     PlaylistService.recordPlaylistPlay(playlist.id);
 
@@ -1459,6 +1523,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         .slice(startIndex + 1)
         .filter((it) => it.mediaType === 'music')
         .map(resolvePlaylistTrack);
+
+      if (!isMember) {
+        const allowedIds = new Set<string>();
+        [track, ...precedingTracks, ...upcomingTracks].forEach((t) => allowedIds.add(t.id));
+        itemsToPlay.forEach((it) => allowedIds.add(it.mediaId));
+        activeSharedPlaylistIdRef.current = playlist.id;
+        activeSharedPlaylistTrackIdsRef.current = allowedIds;
+      }
 
       playTrack(track, upcomingTracks, precedingTracks);
     } else if (startItem.mediaType === 'video') {
@@ -1536,7 +1608,19 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const resume = () => {
     userPausedRef.current = false;
     if (!checkIsMemberOrAdmin()) {
-      if (isSharedMusicGuestSession()) {
+      const sharedPlId = activeSharedPlaylistIdRef.current;
+      if (sharedPlId && currentTrack && activeSharedPlaylistTrackIdsRef.current.has(currentTrack.id)) {
+        const st = getSharedPlaylistPreviewState(sharedPlId);
+        if (st.limitReached) {
+          triggerGuestSignupGate(currentTrack.id, true, sharedPlId);
+          return;
+        }
+        const attempt = beginSharedPlaylistListen(sharedPlId);
+        if (!attempt.allowed) {
+          triggerGuestSignupGate(currentTrack.id, true, sharedPlId);
+          return;
+        }
+      } else if (isSharedMusicGuestSession()) {
         const isResumingSameActivePreview =
           Boolean(currentTrack) &&
           guestActiveTrackIdRef.current === currentTrack?.id &&

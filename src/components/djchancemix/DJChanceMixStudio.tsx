@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Disc3,
@@ -24,9 +25,27 @@ import {
   Activity,
   FolderPlus,
   GraduationCap,
+  Lock,
+  Headphones,
+  UserPlus,
+  ArrowLeft,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { usePlayer } from '@/lib/player/PlayerContext';
+import { AuthModal } from '@/components/auth/AuthModal';
+import {
+  GUEST_SHARED_PLAYLIST_GATE_MESSAGE,
+  MAX_GUEST_SHARED_LISTENS,
+  SharedPlaylistGuestState,
+  beginSharedPlaylistListen,
+  buildGuestSignupRedirectUrl,
+  clearGuestSharedSession,
+  completeSharedPlaylistListen,
+  getActiveSharedPlaylistId,
+  getSharedPlaylistPreviewState,
+  markSharedPlaylistArrival,
+  subscribeGuestPreview,
+} from '@/lib/auth/guestPreviewGate';
 import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { PlaylistService } from '@/lib/playlist/PlaylistService';
 import { Playlist } from '@/types/playlist';
@@ -89,10 +108,21 @@ function formatSec(sec: number): string {
 export const DJChanceMixStudio: React.FC = () => {
   const searchParams = useSearchParams();
   const initialPlaylistParam = searchParams?.get('playlist') || null;
-  const { profile, user } = useAuth();
+  const { profile, user, isAdmin, isSuperUser, isDemo } = useAuth();
   const { pause: pauseGlobalPlayer } = usePlayer();
+  const isAuthenticated = Boolean(profile || user || isAdmin || isSuperUser || isDemo);
   const currentUserId = profile?.id || user?.uid || 'guest';
   const currentEmail = (profile?.email || user?.email || '').toLowerCase().trim() || undefined;
+
+  const [storedSharedPlaylistId, setStoredSharedPlaylistId] = useState<string | null>(null);
+  const [sharedGuestState, setSharedGuestState] = useState<SharedPlaylistGuestState | null>(null);
+  const [showGuestSignupModal, setShowGuestSignupModal] = useState(false);
+  const [sharedPlaylistLoading, setSharedPlaylistLoading] = useState(false);
+
+  const sharedPlaylistScopeId = !isAuthenticated
+    ? initialPlaylistParam || storedSharedPlaylistId || null
+    : null;
+  const isSharedPlaylistGuest = Boolean(!isAuthenticated && sharedPlaylistScopeId);
 
   const engineRef = useRef(getSharedDJMixerEngine());
   const [snapshot, setSnapshot] = useState<MixerEngineSnapshot>(() =>
@@ -134,8 +164,12 @@ export const DJChanceMixStudio: React.FC = () => {
   const analysesRef = useRef<Record<string, TrackAudioAnalysis>>(analyses);
   const configRef = useRef<MixConfiguration>(config);
   const playedHistoryRef = useRef<Set<string>>(new Set());
+  const sharedListenPlayedIdsRef = useRef<Set<string>>(new Set());
   const hasInitializedQueueRef = useRef<boolean>(false);
   const hydratedInitialParamRef = useRef<string | null>(null);
+  const isSharedPlaylistGuestRef = useRef<boolean>(isSharedPlaylistGuest);
+  const sharedPlaylistScopeIdRef = useRef<string | null>(sharedPlaylistScopeId);
+  const activePlaylistNameRef = useRef<string>(activePlaylistName);
 
   queueRef.current = queue;
   currentIndexRef.current = currentIndex;
@@ -144,11 +178,83 @@ export const DJChanceMixStudio: React.FC = () => {
   overrideNextRef.current = overrideNextTrack;
   analysesRef.current = analyses;
   configRef.current = config;
+  isSharedPlaylistGuestRef.current = isSharedPlaylistGuest;
+  sharedPlaylistScopeIdRef.current = sharedPlaylistScopeId;
+  activePlaylistNameRef.current = activePlaylistName;
 
   const notify = useCallback((msg: string) => {
     setStatusToast(msg);
     setTimeout(() => setStatusToast((cur) => (cur === msg ? null : cur)), 3800);
   }, []);
+
+  const openSharedSignupGate = useCallback(() => {
+    engineRef.current.pauseAll();
+    setShowGuestSignupModal(true);
+    notify(GUEST_SHARED_PLAYLIST_GATE_MESSAGE);
+  }, [notify]);
+
+  const isTrackAllowedInSharedScope = useCallback((trackId?: string | null): boolean => {
+    if (!isSharedPlaylistGuestRef.current) return true;
+    if (!trackId) return false;
+    return queueRef.current.some((t) => t.id === trackId);
+  }, []);
+
+  const authorizeSharedPlaylistDJPlay = useCallback(
+    (trackIdToMark?: string): boolean => {
+      if (!isSharedPlaylistGuestRef.current || !sharedPlaylistScopeIdRef.current) {
+        return true;
+      }
+      const scopeId = sharedPlaylistScopeIdRef.current;
+      const attempt = beginSharedPlaylistListen(scopeId, activePlaylistNameRef.current);
+      setSharedGuestState(getSharedPlaylistPreviewState(scopeId));
+      if (!attempt.allowed) {
+        openSharedSignupGate();
+        return false;
+      }
+      if (attempt.consumedNewListen) {
+        sharedListenPlayedIdsRef.current.clear();
+        notify(
+          attempt.listensUsed === 1
+            ? `Shared Playlist Listen 1 of ${MAX_GUEST_SHARED_LISTENS} — mix, scratch, and add Echo FX freely!`
+            : `Shared Playlist Listen ${attempt.listensUsed} of ${MAX_GUEST_SHARED_LISTENS} (final free listen) — create a free account anytime for unlimited access.`
+        );
+      }
+      if (trackIdToMark) {
+        sharedListenPlayedIdsRef.current.add(trackIdToMark);
+      }
+      return true;
+    },
+    [notify, openSharedSignupGate]
+  );
+
+  // Sync shared playlist guest preview state and clear guest lock immediately upon sign-in/sign-up
+  useEffect(() => {
+    if (isAuthenticated) {
+      clearGuestSharedSession();
+      setStoredSharedPlaylistId(null);
+      setSharedGuestState(null);
+      setShowGuestSignupModal(false);
+      sharedListenPlayedIdsRef.current.clear();
+      return;
+    }
+
+    const activeId = initialPlaylistParam || getActiveSharedPlaylistId();
+    if (activeId) {
+      markSharedPlaylistArrival(activeId);
+      setStoredSharedPlaylistId(activeId);
+      setSharedGuestState(getSharedPlaylistPreviewState(activeId));
+    } else {
+      setStoredSharedPlaylistId(null);
+      setSharedGuestState(null);
+    }
+
+    const unsub = subscribeGuestPreview(() => {
+      const curId = initialPlaylistParam || getActiveSharedPlaylistId();
+      setStoredSharedPlaylistId(curId);
+      setSharedGuestState(curId ? getSharedPlaylistPreviewState(curId) : null);
+    });
+    return unsub;
+  }, [isAuthenticated, initialPlaylistParam]);
 
   // Load user MixConfiguration & sync from server
   useEffect(() => {
@@ -165,7 +271,20 @@ export const DJChanceMixStudio: React.FC = () => {
   }, [currentUserId]);
 
   // Hydrate catalog tracks & ChanceTEK One playlists
+  // SECURITY / ISOLATION: Unauthenticated listeners of a shared playlist ONLY see that shared playlist's music.
   const refreshCatalogAndPlaylists = useCallback(() => {
+    if (isSharedPlaylistGuest && sharedPlaylistScopeId) {
+      const sharedPl = PlaylistService.getPlaylistById(sharedPlaylistScopeId).playlist;
+      const plTracks = sharedPl ? playlistToDJSources(sharedPl) : [];
+      const scopedMap = new Map<string, Playlist>();
+      if (sharedPl) {
+        scopedMap.set(sharedPl.id, sharedPl);
+      }
+      setCatalogTracks(plTracks);
+      setPlaylists(sharedPl ? [sharedPl] : []);
+      return { sources: plTracks, playlistsMap: scopedMap };
+    }
+
     const rawTracks = MusicCatalogService.getAllTracks();
     const sources = rawTracks.map(trackToDJSource);
     setCatalogTracks(sources);
@@ -181,11 +300,62 @@ export const DJChanceMixStudio: React.FC = () => {
     }
     setPlaylists(Array.from(dedup.values()));
     return { sources, playlistsMap: dedup };
-  }, [currentUserId, currentEmail]);
+  }, [isSharedPlaylistGuest, sharedPlaylistScopeId, currentUserId, currentEmail]);
 
   useEffect(() => {
+    let cancelled = false;
+
+    const sanitizeSingletonDecksForSharedPlaylist = (allowedTracks: DJTrackSource[]) => {
+      const allowedIds = new Set(allowedTracks.map((t) => t.id));
+      const snap = engineRef.current.getSnapshot();
+      const deckAInvalid = Boolean(snap.decks.A.track && !allowedIds.has(snap.decks.A.track.id));
+      const deckBInvalid = Boolean(snap.decks.B.track && !allowedIds.has(snap.decks.B.track.id));
+      if (deckAInvalid || deckBInvalid || allowedTracks.length === 0) {
+        engineRef.current.clearAllDecks();
+        if (allowedTracks[0]) {
+          void engineRef.current.loadTrackOnDeck('A', allowedTracks[0], { autoplay: false });
+          const distinctSecond =
+            allowedTracks.find((t, idx) => idx > 0 && t.id !== allowedTracks[0].id) || null;
+          void engineRef.current.preloadNextTrack(distinctSecond, { allowDuplicateOfActive: false });
+        }
+      }
+    };
+
     const hydrateFromLatest = () => {
       const { sources, playlistsMap } = refreshCatalogAndPlaylists();
+
+      // Strict Shared Playlist Guest Mode: lock queue, decks, and catalog exclusively to the shared playlist!
+      if (isSharedPlaylistGuest && sharedPlaylistScopeId) {
+        const sharedPl = playlistsMap.get(sharedPlaylistScopeId) || null;
+        if (sharedPl) {
+          const plTracks = playlistToDJSources(sharedPl);
+          markSharedPlaylistArrival(sharedPl.id, sharedPl.name);
+          setSharedGuestState(getSharedPlaylistPreviewState(sharedPl.id));
+          hydratedInitialParamRef.current = sharedPl.id;
+          hasInitializedQueueRef.current = true;
+          setActivePlaylistId(sharedPl.id);
+          setActivePlaylistName(sharedPl.name);
+          queueRef.current = plTracks;
+          setQueue(plTracks);
+          const plSet = DJChanceMixConfigService.getPlaylistSettings(
+            sharedPl.id,
+            configRef.current.defaultMode
+          );
+          setPlaylistMixSettings(plSet);
+          engineRef.current.setMode(plSet.autoMixEnabled ? plSet.mixingMode : 'original');
+          sanitizeSingletonDecksForSharedPlaylist(plTracks);
+        } else {
+          // Shared playlist still fetching from server: clear decks so ZERO unrelated platform audio can leak!
+          setActivePlaylistId(sharedPlaylistScopeId);
+          setActivePlaylistName(
+            getSharedPlaylistPreviewState(sharedPlaylistScopeId).playlistName || 'Shared Playlist'
+          );
+          queueRef.current = [];
+          setQueue([]);
+          sanitizeSingletonDecksForSharedPlaylist([]);
+        }
+        return;
+      }
 
       if (
         initialPlaylistParam &&
@@ -217,16 +387,38 @@ export const DJChanceMixStudio: React.FC = () => {
     };
 
     hydrateFromLatest();
-    void PlaylistService.syncFromServer(false).then(() => hydrateFromLatest());
 
-    const unsubCat = MusicCatalogService.subscribe(() => hydrateFromLatest());
-    const unsubPl = PlaylistService.subscribe(() => hydrateFromLatest());
+    if (isSharedPlaylistGuest && sharedPlaylistScopeId) {
+      if (!PlaylistService.getPlaylistById(sharedPlaylistScopeId).playlist) {
+        setSharedPlaylistLoading(true);
+        void PlaylistService.fetchPlaylistFromServer(sharedPlaylistScopeId)
+          .catch(() => null)
+          .finally(() => {
+            if (!cancelled) {
+              setSharedPlaylistLoading(false);
+              hydrateFromLatest();
+            }
+          });
+      }
+    } else {
+      void PlaylistService.syncFromServer(false).then(() => {
+        if (!cancelled) hydrateFromLatest();
+      });
+    }
+
+    const unsubCat = MusicCatalogService.subscribe(() => {
+      if (!cancelled) hydrateFromLatest();
+    });
+    const unsubPl = PlaylistService.subscribe(() => {
+      if (!cancelled) hydrateFromLatest();
+    });
 
     return () => {
+      cancelled = true;
       unsubCat();
       unsubPl();
     };
-  }, [initialPlaylistParam, refreshCatalogAndPlaylists]);
+  }, [initialPlaylistParam, isSharedPlaylistGuest, sharedPlaylistScopeId, refreshCatalogAndPlaylists]);
 
   /**
    * Resolves the NEXT DISTINCT track in the playlist/queue.
@@ -239,6 +431,23 @@ export const DJChanceMixStudio: React.FC = () => {
     (fromIndex?: number, currentActiveTrackId?: string): DJTrackSource | null => {
       const q = queueRef.current;
       if (q.length === 0) return null;
+
+      // Shared Playlist Guest 2-Listen Guard:
+      // Once the guest is on Listen #2 and has played every unique track in this shared playlist,
+      // do NOT preload a wrap-around song for a 3rd listen — let the final track finish cleanly
+      // and trigger the account creation gate.
+      if (isSharedPlaylistGuestRef.current && sharedPlaylistScopeIdRef.current) {
+        const guestState = getSharedPlaylistPreviewState(sharedPlaylistScopeIdRef.current);
+        if (guestState.limitReached) return null;
+        const uniqueQueueIds = new Set(q.map((t) => t.id));
+        if (
+          guestState.listensUsed >= MAX_GUEST_SHARED_LISTENS &&
+          uniqueQueueIds.size > 0 &&
+          sharedListenPlayedIdsRef.current.size >= uniqueQueueIds.size
+        ) {
+          return null;
+        }
+      }
 
       if (overrideNextRef.current && overrideNextRef.current.id !== currentActiveTrackId) {
         return overrideNextRef.current;
@@ -338,6 +547,61 @@ export const DJChanceMixStudio: React.FC = () => {
           currentIndexRef.current = newIdx;
           setCurrentIndex(newIdx);
         }
+
+        // Track full playthrough rollover for Shared Playlist Guests (2-Listen Limit)
+        if (isSharedPlaylistGuestRef.current && sharedPlaylistScopeIdRef.current) {
+          const scopeId = sharedPlaylistScopeIdRef.current;
+          const uniqueQueueIds = new Set(queueRef.current.map((t) => t.id));
+          const finishedFullPass =
+            uniqueQueueIds.size > 0 &&
+            sharedListenPlayedIdsRef.current.size >= uniqueQueueIds.size &&
+            sharedListenPlayedIdsRef.current.has(newTrack.id);
+
+          if (finishedFullPass) {
+            const completedState = completeSharedPlaylistListen(scopeId);
+            setSharedGuestState(completedState);
+            if (completedState.limitReached) {
+              sharedListenPlayedIdsRef.current.clear();
+              openSharedSignupGate();
+              return;
+            }
+            const nextAttempt = beginSharedPlaylistListen(scopeId, activePlaylistNameRef.current);
+            setSharedGuestState(getSharedPlaylistPreviewState(scopeId));
+            if (!nextAttempt.allowed) {
+              sharedListenPlayedIdsRef.current.clear();
+              openSharedSignupGate();
+              return;
+            }
+            sharedListenPlayedIdsRef.current = new Set([newTrack.id]);
+            notify(
+              `Shared Playlist Listen ${nextAttempt.listensUsed} of ${MAX_GUEST_SHARED_LISTENS} — final free listen! Create a free account anytime for unlimited mixing.`
+            );
+          } else {
+            sharedListenPlayedIdsRef.current.add(newTrack.id);
+          }
+        }
+      },
+      onQueueCompleted: () => {
+        if (isSharedPlaylistGuestRef.current && sharedPlaylistScopeIdRef.current) {
+          const scopeId = sharedPlaylistScopeIdRef.current;
+          const postState = completeSharedPlaylistListen(scopeId);
+          sharedListenPlayedIdsRef.current.clear();
+          setSharedGuestState(postState);
+          if (postState.limitReached) {
+            openSharedSignupGate();
+            return;
+          }
+          // Single-song shared playlist with Repeat ON: seamlessly start Listen #2
+          if (repeatRef.current && queueRef.current.length === 1 && queueRef.current[0]) {
+            if (authorizeSharedPlaylistDJPlay(queueRef.current[0].id)) {
+              void engineRef.current.playTrack(queueRef.current[0], null);
+            }
+            return;
+          }
+          notify(
+            `Shared Playlist Listen ${postState.listensUsed} of ${MAX_GUEST_SHARED_LISTENS} complete — ${postState.listensRemaining} free listen remaining!`
+          );
+        }
       },
       onBeforePlayExternalPause: () => {
         try {
@@ -361,7 +625,13 @@ export const DJChanceMixStudio: React.FC = () => {
     return () => {
       unsub();
     };
-  }, [pauseGlobalPlayer, resolveUpcomingTrack]);
+  }, [
+    pauseGlobalPlayer,
+    resolveUpcomingTrack,
+    authorizeSharedPlaylistDJPlay,
+    openSharedSignupGate,
+    notify,
+  ]);
 
   // Background lookahead analyzer:
   // On mobile/constrained devices, skip eager multi-track PCM decoding (prevents iOS/Android OOM crashes;
@@ -469,10 +739,17 @@ export const DJChanceMixStudio: React.FC = () => {
 
   const handlePlayTrackAt = useCallback(
     async (index: number, customQueue?: DJTrackSource[]) => {
-      engineRef.current.unlockDecksInUserGesture();
       const q = customQueue || queueRef.current;
       const target = q[index];
       if (!target) return;
+      if (!customQueue && !isTrackAllowedInSharedScope(target.id)) {
+        openSharedSignupGate();
+        return;
+      }
+      if (!authorizeSharedPlaylistDJPlay(target.id)) {
+        return;
+      }
+      engineRef.current.unlockDecksInUserGesture();
       currentIndexRef.current = index;
       setCurrentIndex(index);
       playedHistoryRef.current.add(target.id);
@@ -484,7 +761,7 @@ export const DJChanceMixStudio: React.FC = () => {
       const upcoming = resolveUpcomingTrack(index, target.id);
       await engineRef.current.playTrack(target, upcoming);
     },
-    [resolveUpcomingTrack]
+    [resolveUpcomingTrack, isTrackAllowedInSharedScope, authorizeSharedPlaylistDJPlay, openSharedSignupGate]
   );
 
   /**
@@ -494,11 +771,16 @@ export const DJChanceMixStudio: React.FC = () => {
    */
   const handleMixPlaylistNow = useCallback(
     async (playlistId: string | null) => {
-      engineRef.current.unlockDecksInUserGesture();
+      if (isSharedPlaylistGuest && sharedPlaylistScopeId && playlistId !== sharedPlaylistScopeId) {
+        openSharedSignupGate();
+        return;
+      }
+      const effectivePlaylistId = isSharedPlaylistGuest ? sharedPlaylistScopeId : playlistId;
+
       let targetTracks: DJTrackSource[] = [];
       let targetName = 'ChanceTEK Studio Mix';
 
-      if (playlistId === null) {
+      if (effectivePlaylistId === null) {
         targetTracks = activePlaylistId === null && queueRef.current.length > 0
           ? queueRef.current
           : buildDiverseStudioMix(catalogTracks, 30);
@@ -506,7 +788,7 @@ export const DJChanceMixStudio: React.FC = () => {
         setActivePlaylistName(targetName);
         setPlaylistMixSettings(null);
       } else {
-        const pl = playlists.find((p) => p.id === playlistId);
+        const pl = playlists.find((p) => p.id === effectivePlaylistId);
         if (!pl) return;
         targetTracks = playlistToDJSources(pl);
         targetName = pl.name;
@@ -523,6 +805,11 @@ export const DJChanceMixStudio: React.FC = () => {
         notify(`"${targetName}" has no music tracks yet — add songs to start mixing!`);
         return;
       }
+
+      if (!authorizeSharedPlaylistDJPlay(targetTracks[0]?.id)) {
+        return;
+      }
+      engineRef.current.unlockDecksInUserGesture();
 
       // Ensure AutoMix is active when user clicks "Mix Playlist Now"
       if (engineRef.current.getConfig().defaultMode === 'original') {
@@ -542,25 +829,51 @@ export const DJChanceMixStudio: React.FC = () => {
       await handlePlayTrackAt(0, targetTracks);
       notify(`Mixing "${targetName}" live (${targetTracks.length} songs queued continuously)!`);
     },
-    [activePlaylistId, catalogTracks, playlists, handlePlayTrackAt, notify]
+    [
+      isSharedPlaylistGuest,
+      sharedPlaylistScopeId,
+      activePlaylistId,
+      catalogTracks,
+      playlists,
+      handlePlayTrackAt,
+      authorizeSharedPlaylistDJPlay,
+      openSharedSignupGate,
+      notify,
+    ]
   );
 
   const handlePlayPauseMain = useCallback(async () => {
     const activeDeck = snapshot.decks[snapshot.activeDeck];
+    if (!snapshot.isPlaying) {
+      if (!authorizeSharedPlaylistDJPlay(activeDeck.track?.id || queue[currentIndex]?.id)) {
+        return;
+      }
+    }
     if (!activeDeck.track && queue.length > 0) {
       await handlePlayTrackAt(currentIndex);
       return;
     }
     await engineRef.current.togglePlay();
-  }, [snapshot, queue, currentIndex, handlePlayTrackAt]);
+  }, [snapshot, queue, currentIndex, handlePlayTrackAt, authorizeSharedPlaylistDJPlay]);
 
   const handleSkipNext = useCallback(async () => {
     const activeId = snapshot.decks[snapshot.activeDeck].track?.id;
     const upcoming = resolveUpcomingTrack(currentIndexRef.current, activeId);
-    if (!upcoming) return;
+    if (!upcoming) {
+      if (isSharedPlaylistGuestRef.current && sharedPlaylistScopeIdRef.current) {
+        const scopeId = sharedPlaylistScopeIdRef.current;
+        const postState = completeSharedPlaylistListen(scopeId);
+        sharedListenPlayedIdsRef.current.clear();
+        setSharedGuestState(postState);
+        if (postState.limitReached) {
+          openSharedSignupGate();
+        }
+      }
+      return;
+    }
     const idx = queueRef.current.findIndex((t) => t.id === upcoming.id);
     await handlePlayTrackAt(idx >= 0 ? idx : 0);
-  }, [resolveUpcomingTrack, snapshot, handlePlayTrackAt]);
+  }, [resolveUpcomingTrack, snapshot, handlePlayTrackAt, openSharedSignupGate]);
 
   const handleSkipPrev = useCallback(async () => {
     const activeDeck = snapshot.decks[snapshot.activeDeck];
@@ -678,10 +991,14 @@ export const DJChanceMixStudio: React.FC = () => {
 
   const handleManualLoadToDeck = useCallback(
     async (deckId: DeckId, track: DJTrackSource) => {
+      if (isSharedPlaylistGuest && !isTrackAllowedInSharedScope(track.id)) {
+        openSharedSignupGate();
+        return;
+      }
       await engineRef.current.manualLoadTrackToDeck(deckId, track, false);
       notify(`Manually loaded "${track.title}" onto Deck ${deckId}.`);
     },
-    [notify]
+    [isSharedPlaylistGuest, isTrackAllowedInSharedScope, openSharedSignupGate, notify]
   );
 
   const handleSyncDeckBpm = useCallback(
@@ -694,16 +1011,24 @@ export const DJChanceMixStudio: React.FC = () => {
 
   const handleCueNextTrack = useCallback(
     (track: DJTrackSource) => {
+      if (isSharedPlaylistGuest && !isTrackAllowedInSharedScope(track.id)) {
+        openSharedSignupGate();
+        return;
+      }
       overrideNextRef.current = track;
       setOverrideNextTrack(track);
       void engineRef.current.preloadNextTrack(track, { allowDuplicateOfActive: false });
       notify(`Cued "${track.title}" as next transition track on Deck ${snapshot.nextDeck}.`);
     },
-    [snapshot.nextDeck, notify]
+    [isSharedPlaylistGuest, isTrackAllowedInSharedScope, openSharedSignupGate, snapshot.nextDeck, notify]
   );
 
   const handleSelectPlaylist = useCallback(
     (playlistId: string) => {
+      if (isSharedPlaylistGuest && sharedPlaylistScopeId && playlistId !== sharedPlaylistScopeId) {
+        openSharedSignupGate();
+        return;
+      }
       const pl = playlists.find((p) => p.id === playlistId);
       if (!pl) return;
       const tracks = playlistToDJSources(pl);
@@ -728,10 +1053,22 @@ export const DJChanceMixStudio: React.FC = () => {
       }
       notify(`Loaded "${pl.name}" (${tracks.length} songs). Click Play or Mix Playlist Now!`);
     },
-    [playlists, config.defaultMode, snapshot.activeDeck, notify]
+    [
+      isSharedPlaylistGuest,
+      sharedPlaylistScopeId,
+      openSharedSignupGate,
+      playlists,
+      config.defaultMode,
+      snapshot.activeDeck,
+      notify,
+    ]
   );
 
   const handleSelectAllCatalog = useCallback(() => {
+    if (isSharedPlaylistGuest) {
+      openSharedSignupGate();
+      return;
+    }
     const list = buildDiverseStudioMix(catalogTracks, 30);
     setActivePlaylistId(null);
     setActivePlaylistName('ChanceTEK Studio Mix');
@@ -748,7 +1085,7 @@ export const DJChanceMixStudio: React.FC = () => {
       const second = list.find((t, idx) => idx > 0 && t.id !== list[0].id) || null;
       void engineRef.current.preloadNextTrack(second, { allowDuplicateOfActive: false });
     }
-  }, [catalogTracks, snapshot.activeDeck]);
+  }, [isSharedPlaylistGuest, openSharedSignupGate, catalogTracks, snapshot.activeDeck]);
 
   const handleTogglePlaylistAutoMix = useCallback(
     (enabled: boolean) => {
@@ -953,6 +1290,10 @@ export const DJChanceMixStudio: React.FC = () => {
 
   const handleAddCatalogTrack = useCallback(
     (track: DJTrackSource) => {
+      if (isSharedPlaylistGuest) {
+        openSharedSignupGate();
+        return;
+      }
       if (activePlaylistId && !canManageActivePlaylist) {
         notify('Only the playlist owner can add songs to this playlist.');
         return;
@@ -987,11 +1328,26 @@ export const DJChanceMixStudio: React.FC = () => {
       }
       notify(`Added "${track.title}" to DJChanceMix queue.`);
     },
-    [activePlaylistId, canManageActivePlaylist, queue, activePlaylistObject, currentUserId, currentEmail, snapshot, notify]
+    [
+      isSharedPlaylistGuest,
+      openSharedSignupGate,
+      activePlaylistId,
+      canManageActivePlaylist,
+      queue,
+      activePlaylistObject,
+      currentUserId,
+      currentEmail,
+      snapshot,
+      notify,
+    ]
   );
 
   const handleImportLocalFiles = useCallback(
     (files: FileList) => {
+      if (isSharedPlaylistGuest) {
+        openSharedSignupGate();
+        return;
+      }
       const { imported, rejected } = importAuthorizedLocalAudioFiles(files);
       if (imported.length > 0) {
         const merged = [...queueRef.current, ...imported];
@@ -1013,19 +1369,29 @@ export const DJChanceMixStudio: React.FC = () => {
         );
       }
     },
-    [snapshot]
+    [isSharedPlaylistGuest, openSharedSignupGate, snapshot]
   );
 
   // Merge catalog + queue + local files for Manual Deck A/B Loader picker
+  // STRICT ISOLATION: Shared playlist guests can ONLY access tracks from the shared playlist!
   const allAvailableTracksForDecks = useMemo(() => {
+    if (isSharedPlaylistGuest) {
+      return queue;
+    }
     const map = new Map<string, DJTrackSource>();
     for (const t of [...queue, ...getRegisteredLocalAudioTracks(), ...catalogTracks]) {
       if (!map.has(t.id)) map.set(t.id, t);
     }
     return Array.from(map.values());
-  }, [queue, catalogTracks]);
+  }, [isSharedPlaylistGuest, queue, catalogTracks]);
 
-  const handleOpenCreatePlaylistModal = useCallback(() => setShowCreatePlaylistModal(true), []);
+  const handleOpenCreatePlaylistModal = useCallback(() => {
+    if (isSharedPlaylistGuest) {
+      openSharedSignupGate();
+      return;
+    }
+    setShowCreatePlaylistModal(true);
+  }, [isSharedPlaylistGuest, openSharedSignupGate]);
   const handleOpenEditPlaylistModal = useCallback(
     (tab: 'songs' | 'view' | 'details') => setEditModalState({ open: true, tab }),
     []
@@ -1070,6 +1436,65 @@ export const DJChanceMixStudio: React.FC = () => {
         <div className="fixed top-20 right-4 sm:right-6 z-50 max-w-md px-4 py-3 rounded-2xl bg-[#110c22]/95 border border-brand-gold/50 text-white text-xs font-bold shadow-2xl flex items-center gap-2.5 animate-in fade-in slide-in-from-top-3">
           <Sparkles className="w-4 h-4 text-brand-gold shrink-0" />
           <span>{statusToast}</span>
+        </div>
+      )}
+
+      {/* Shared Playlist 2-Listen Guest Preview Banner */}
+      {isSharedPlaylistGuest && sharedPlaylistScopeId && (
+        <div className="rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-[#1c1238]/95 via-[#140e28]/95 to-[#1f1608]/95 border border-brand-gold/45 shadow-[0_0_28px_rgba(245,195,68,0.18)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-brand-gold/15 border border-brand-gold/40 flex items-center justify-center shrink-0">
+              <Headphones className="w-5 h-5 text-brand-gold" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand-gold/20 border border-brand-gold/40 text-brand-gold text-[10px] font-black uppercase tracking-widest">
+                  <Lock className="w-3 h-3" />
+                  <span>Shared Playlist DJChanceMix Preview</span>
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                    sharedGuestState?.limitReached
+                      ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                      : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                  }`}
+                >
+                  {sharedGuestState?.limitReached
+                    ? `0 of ${MAX_GUEST_SHARED_LISTENS} Free Listens Left — Account Required`
+                    : `${sharedGuestState?.listensRemaining ?? MAX_GUEST_SHARED_LISTENS} of ${MAX_GUEST_SHARED_LISTENS} Free Listens Remaining${
+                        sharedGuestState?.inProgressListen ? ' · Listen Active' : ''
+                      }`}
+                </span>
+              </div>
+              <p className="text-sm font-black text-white truncate">
+                {sharedPlaylistLoading ? 'Loading shared playlist...' : activePlaylistName}
+                {queue.length > 0 ? ` (${queue.length} ${queue.length === 1 ? 'track' : 'tracks'})` : ''}
+              </p>
+              <p className="text-xs text-neutral-300 leading-relaxed">
+                {sharedGuestState?.limitReached
+                  ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE
+                  : 'You can mix, scratch, and apply Echo FX exclusively to the songs inside this shared playlist during your 2 free listens. Create a free account anytime to unlock unlimited listens and the full ChanceTEK One catalog.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href={`/playlists/${encodeURIComponent(sharedPlaylistScopeId)}?shared=1`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-neutral-200 text-xs font-bold transition-all"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-brand-gold" />
+              <span>Shared Playlist</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowGuestSignupModal(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#ffd700] via-[#f59e0b] to-[#fbbf24] text-black text-xs font-black uppercase tracking-wider shadow-[0_0_20px_rgba(245,158,11,0.35)] hover:scale-[1.03] transition-transform cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Create Free Account</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1128,14 +1553,24 @@ export const DJChanceMixStudio: React.FC = () => {
               <span>Scratch Trainer</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowCreatePlaylistModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-white text-xs font-extrabold transition-all cursor-pointer"
-            >
-              <FolderPlus className="w-4 h-4 text-brand-gold" />
-              <span>Create Playlist</span>
-            </button>
+            {!isSharedPlaylistGuest ? (
+              <button
+                type="button"
+                onClick={() => setShowCreatePlaylistModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-white text-xs font-extrabold transition-all cursor-pointer"
+              >
+                <FolderPlus className="w-4 h-4 text-brand-gold" />
+                <span>Create Playlist</span>
+              </button>
+            ) : (
+              <Link
+                href={buildGuestSignupRedirectUrl(undefined, sharedPlaylistScopeId || undefined, 'djchancemix')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-brand-gold/15 hover:bg-brand-gold/25 border border-brand-gold/45 text-brand-gold text-xs font-extrabold transition-all"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Unlock Full Catalog</span>
+              </Link>
+            )}
 
             <button
               type="button"
@@ -1197,7 +1632,10 @@ export const DJChanceMixStudio: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => void engineRef.current.triggerTransitionNow()}
+                onClick={() => {
+                  if (!authorizeSharedPlaylistDJPlay(activeDeck.track?.id)) return;
+                  void engineRef.current.triggerTransitionNow();
+                }}
                 disabled={!nextDeck.track || !activeDeck.track || snapshot.transitionPhase === 'mixing'}
                 className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-gold/15 hover:bg-brand-gold/25 border border-brand-gold/40 text-brand-gold text-[11px] font-extrabold transition-all disabled:opacity-35 cursor-pointer"
                 title="Hear this mode's transition into the cued song right now"
@@ -1480,7 +1918,10 @@ export const DJChanceMixStudio: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => void engineRef.current.triggerTransitionNow()}
+              onClick={() => {
+                if (!authorizeSharedPlaylistDJPlay(activeDeck.track?.id)) return;
+                void engineRef.current.triggerTransitionNow();
+              }}
               disabled={!nextDeck.track || snapshot.transitionPhase === 'mixing'}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-extrabold transition-all disabled:opacity-35 cursor-pointer"
               title="Execute AI transition into standby deck immediately"
@@ -1521,6 +1962,7 @@ export const DJChanceMixStudio: React.FC = () => {
           bpm={activeDeck.effectiveBpm || activeDeck.analysis?.bpm || 100}
           hasLoadedTrack={Boolean(activeDeck.track)}
           onDemoTechnique={(deckId: DeckId, tech: ScratchTechniqueId) => {
+            if (!authorizeSharedPlaylistDJPlay(snapshot.decks[deckId].track?.id)) return;
             const res = engineRef.current.triggerScratchTechnique(deckId, tech);
             notify(res.message);
           }}
@@ -1534,16 +1976,31 @@ export const DJChanceMixStudio: React.FC = () => {
           snapshot={snapshot}
           config={config}
           availableTracks={allAvailableTracksForDecks}
+          sharedPlaylistGuestMode={isSharedPlaylistGuest}
           onSeekDeck={(deckId: DeckId, sec: number) => engineRef.current.seekDeck(deckId, sec)}
           onTempoChange={(deckId: DeckId, rate: number) => engineRef.current.setDeckTempoRate(deckId, rate)}
           onDeckVolumeChange={(deckId: DeckId, vol: number) => engineRef.current.setDeckVolume(deckId, vol)}
-          onToggleDeckPlay={(deckId: DeckId) => void engineRef.current.toggleDeckPlay(deckId)}
+          onToggleDeckPlay={(deckId: DeckId) => {
+            const deckSnap = snapshot.decks[deckId];
+            const isDeckPlaying =
+              deckSnap.status === 'playing' || deckSnap.status === 'transitioning';
+            if (!isDeckPlaying && !authorizeSharedPlaylistDJPlay(deckSnap.track?.id)) {
+              return;
+            }
+            void engineRef.current.toggleDeckPlay(deckId);
+          }}
           onSyncDeckBpm={handleSyncDeckBpm}
           onManualLoadDeck={(deckId: DeckId, track: DJTrackSource) => void handleManualLoadToDeck(deckId, track)}
           onCrossfaderChange={(pos: number) => engineRef.current.setCrossfader(pos)}
           onDjFilterChange={(amt: number) => engineRef.current.setDjFilter(amt)}
-          onTriggerMixNow={() => void engineRef.current.triggerTransitionNow()}
-          onPlatterTouchStart={(deckId: DeckId) => engineRef.current.beginPlatterTouch(deckId)}
+          onTriggerMixNow={() => {
+            if (!authorizeSharedPlaylistDJPlay(activeDeck.track?.id)) return;
+            void engineRef.current.triggerTransitionNow();
+          }}
+          onPlatterTouchStart={(deckId: DeckId) => {
+            if (!authorizeSharedPlaylistDJPlay(snapshot.decks[deckId].track?.id)) return;
+            engineRef.current.beginPlatterTouch(deckId);
+          }}
           onPlatterTouchMove={(deckId: DeckId, dAngle: number, vel: number) =>
             engineRef.current.movePlatterScratch(deckId, dAngle, vel)
           }
@@ -1558,10 +2015,12 @@ export const DJChanceMixStudio: React.FC = () => {
             notify(`Cue point saved on Deck ${deckId}.`);
           }}
           onNeedleDrop={(deckId: DeckId) => {
+            if (!authorizeSharedPlaylistDJPlay(snapshot.decks[deckId].track?.id)) return;
             const res = engineRef.current.triggerScratchTechnique(deckId, 'needle-drop');
             notify(res.message);
           }}
           onTriggerTechnique={(deckId: DeckId, tech: ScratchTechniqueId) => {
+            if (!authorizeSharedPlaylistDJPlay(snapshot.decks[deckId].track?.id)) return;
             const res = engineRef.current.triggerScratchTechnique(deckId, tech);
             notify(res.message);
           }}
@@ -1573,6 +2032,7 @@ export const DJChanceMixStudio: React.FC = () => {
             engineRef.current.updateScratchSettings(partial)
           }
           onResumeAutoMixFromScratch={() => {
+            if (!authorizeSharedPlaylistDJPlay(activeDeck.track?.id)) return;
             engineRef.current.resumeAutoMixFromScratch();
             notify('AutoMix resumed — DJChanceMix will automatically blend upcoming tracks.');
           }}
@@ -1634,6 +2094,7 @@ export const DJChanceMixStudio: React.FC = () => {
         onAddCatalogTrack={handleAddCatalogTrack}
         onImportLocalFiles={handleImportLocalFiles}
         importNotice={importNotice}
+        sharedPlaylistGuestMode={isSharedPlaylistGuest}
       />
 
       {/* Full Create Playlist Modal inside DJChanceMix */}
@@ -1704,6 +2165,23 @@ export const DJChanceMixStudio: React.FC = () => {
             executeRemoveTrack(pendingDeleteIndex);
           }
           setPendingDeleteIndex(null);
+        }}
+      />
+
+      {/* Shared Playlist 2-Listen Gate — Account Creation Modal */}
+      <AuthModal
+        isOpen={showGuestSignupModal}
+        onClose={() => setShowGuestSignupModal(false)}
+        title="Create Your Free ChanceTEK One Account"
+        description={GUEST_SHARED_PLAYLIST_GATE_MESSAGE}
+        initialTab="signup"
+        onSuccess={() => {
+          clearGuestSharedSession();
+          setShowGuestSignupModal(false);
+          setStoredSharedPlaylistId(null);
+          setSharedGuestState(null);
+          sharedListenPlayedIdsRef.current.clear();
+          notify('Welcome to ChanceTEK One! Unlimited DJChanceMix and full platform catalog unlocked.');
         }}
       />
     </div>

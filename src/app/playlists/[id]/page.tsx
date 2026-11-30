@@ -50,6 +50,15 @@ import { AuthPromptModal } from '@/components/auth/AuthPromptModal';
 import { ReactionButtons } from '@/components/social/ReactionButtons';
 import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
 import { usePressHoldReorder } from '@/hooks/usePressHoldReorder';
+import {
+  GUEST_SHARED_PLAYLIST_GATE_MESSAGE,
+  MAX_GUEST_SHARED_LISTENS,
+  SharedPlaylistGuestState,
+  buildGuestSignupRedirectUrl,
+  getSharedPlaylistPreviewState,
+  markSharedPlaylistArrival,
+  subscribeGuestPreview,
+} from '@/lib/auth/guestPreviewGate';
 
 export default function PlaylistDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
@@ -79,8 +88,25 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
 
   const currentEmail = (profile?.email || user?.email) || undefined;
   const currentUserId = profile?.id || user?.uid || '';
+  const isAuthenticated = Boolean(profile || user || isAdmin);
   // STRICT OWNER-ONLY: Only the playlist owner can make changes to the playlist.
   const canManage = Boolean(isOwner);
+
+  const [sharedGuestState, setSharedGuestState] = useState<SharedPlaylistGuestState | null>(null);
+
+  // Track shared playlist guest arrival & keep live 2-listen remaining banner synced
+  useEffect(() => {
+    if (isAuthenticated || !playlist) {
+      setSharedGuestState(null);
+      return;
+    }
+    if (playlist.visibility === 'public' || playlist.visibility === 'unlisted') {
+      markSharedPlaylistArrival(playlist.id, playlist.name);
+      const syncState = () => setSharedGuestState(getSharedPlaylistPreviewState(playlist.id));
+      syncState();
+      return subscribeGuestPreview(syncState);
+    }
+  }, [isAuthenticated, playlist?.id, playlist?.name, playlist?.visibility]);
 
   const applyLocalPlaylistResult = (res: ReturnType<typeof PlaylistService.getPlaylistById>) => {
     if (res.playlist) {
@@ -346,6 +372,35 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
         <span>Back</span>
       </button>
 
+      {/* Shared Playlist 2-Listen Guest Preview Banner */}
+      {!isAuthenticated && sharedGuestState && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${sharedGuestState.limitReached
+              ? 'bg-red-500/10 border-red-400/40 text-red-100'
+              : 'bg-gradient-to-r from-brand-gold/15 via-brand-purple/20 to-cyan-500/15 border-brand-gold/40 text-white'
+            }`}
+        >
+          <div className="space-y-0.5">
+            <p className="text-xs font-black uppercase tracking-wider text-brand-gold">
+              {sharedGuestState.limitReached
+                ? `Shared Playlist Free Preview Complete (${MAX_GUEST_SHARED_LISTENS}/${MAX_GUEST_SHARED_LISTENS} Listens)`
+                : `Shared Playlist Free Preview · ${sharedGuestState.listensRemaining} of ${MAX_GUEST_SHARED_LISTENS} Listens Remaining`}
+            </p>
+            <p className="text-xs text-neutral-200">
+              {sharedGuestState.limitReached
+                ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE
+                : 'Listen to this shared playlist up to twice — including full turntable mixing in DJChanceMix for this playlist\'s songs. Create a free account anytime for unlimited access.'}
+            </p>
+          </div>
+          <Link
+            href={buildGuestSignupRedirectUrl(undefined, playlist.id, 'playlist')}
+            className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#ffd700] via-[#f59e0b] to-[#fbbf24] text-black text-xs font-black uppercase tracking-wider shadow-lg hover:scale-105 transition-transform shrink-0 text-center"
+          >
+            Create Free Account
+          </Link>
+        </div>
+      )}
+
       {/* 1. Header Hero Card */}
       <div className="relative rounded-3xl overflow-hidden glass-panel border border-brand-purple/30 p-6 sm:p-10 shadow-2xl bg-gradient-to-r from-[#180e29]/95 via-[#0d0918]/90 to-[#08080c]/95">
         <div className="relative z-10 flex flex-col md:flex-row gap-6 md:gap-8 items-start md:items-center">
@@ -357,10 +412,10 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
               fill
               unoptimized={Boolean(
                 playlist.coverUrl &&
-                  (playlist.coverUrl.startsWith('data:') ||
-                    playlist.coverUrl.startsWith('blob:') ||
-                    playlist.coverUrl.startsWith('http') ||
-                    playlist.coverUrl.startsWith('/api/'))
+                (playlist.coverUrl.startsWith('data:') ||
+                  playlist.coverUrl.startsWith('blob:') ||
+                  playlist.coverUrl.startsWith('http') ||
+                  playlist.coverUrl.startsWith('/api/'))
               )}
               className="object-cover"
               priority
@@ -398,8 +453,8 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                       : 'Private — Tap to make Public for all members'
                   }
                   className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer ${playlist.visibility === 'public'
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30'
-                      : 'bg-white/10 border-white/15 text-neutral-200 hover:border-emerald-400/50 hover:text-emerald-300'
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30'
+                    : 'bg-white/10 border-white/15 text-neutral-200 hover:border-emerald-400/50 hover:text-emerald-300'
                     }`}
                 >
                   {playlist.visibility === 'private' ? (
@@ -494,21 +549,41 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
               </button>
 
               {playlist.items.some((it) => it.mediaType === 'music') && (
-                <Link
-                  href={`/djchancemix?playlist=${encodeURIComponent(playlist.id)}`}
-                  className="flex items-center gap-2 px-5 py-3 rounded-full bg-gradient-to-r from-brand-purple/80 to-cyan-600/80 hover:from-brand-purple hover:to-cyan-500 border border-cyan-300/40 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg hover:scale-105 transition-all"
-                  title="Launch this playlist in DJChanceMix AI AutoMix Studio"
-                >
-                  <Sparkles className="w-4 h-4 text-brand-gold" />
-                  <span>DJChanceMix</span>
-                </Link>
+                !isAuthenticated && sharedGuestState?.limitReached ? (
+                  <Link
+                    href={buildGuestSignupRedirectUrl(undefined, playlist.id, 'djchancemix')}
+                    className="flex items-center gap-2 px-5 py-3 rounded-full bg-gradient-to-r from-brand-purple/80 to-cyan-600/80 hover:from-brand-purple hover:to-cyan-500 border border-cyan-300/40 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg hover:scale-105 transition-all"
+                    title="Create a free account to keep mixing this playlist in DJChanceMix"
+                  >
+                    <Sparkles className="w-4 h-4 text-brand-gold" />
+                    <span>Unlock DJChanceMix</span>
+                  </Link>
+                ) : (
+                  <Link
+                    href={`/djchancemix?playlist=${encodeURIComponent(playlist.id)}${!isAuthenticated ? '&shared=1' : ''}`}
+                    onClick={() => {
+                      if (!isAuthenticated) {
+                        markSharedPlaylistArrival(playlist.id, playlist.name);
+                      }
+                    }}
+                    className="flex items-center gap-2 px-5 py-3 rounded-full bg-gradient-to-r from-brand-purple/80 to-cyan-600/80 hover:from-brand-purple hover:to-cyan-500 border border-cyan-300/40 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg hover:scale-105 transition-all"
+                    title={
+                      !isAuthenticated
+                        ? 'Mix this shared playlist in DJChanceMix during your 2 free listens'
+                        : 'Launch this playlist in DJChanceMix AI AutoMix Studio'
+                    }
+                  >
+                    <Sparkles className="w-4 h-4 text-brand-gold" />
+                    <span>DJChanceMix</span>
+                  </Link>
+                )
               )}
 
               <button
                 onClick={handleToggleSave}
                 className={`p-3 rounded-full border transition-all ${isSaved
-                    ? 'bg-brand-gold text-black border-brand-gold'
-                    : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
+                  ? 'bg-brand-gold text-black border-brand-gold'
+                  : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
                   }`}
                 title={isSaved ? 'Saved to your library' : 'Save playlist to library'}
               >
@@ -677,10 +752,10 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                     onClick={() => handleAddMedia(item.id, catalogType)}
                     disabled={inPlaylist}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1 ${inPlaylist
-                        ? 'bg-white/10 text-neutral-400 cursor-default'
-                        : wasJustAdded
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-gradient-to-r from-brand-gold to-brand-amber text-black hover:scale-105'
+                      ? 'bg-white/10 text-neutral-400 cursor-default'
+                      : wasJustAdded
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-gradient-to-r from-brand-gold to-brand-amber text-black hover:scale-105'
                       }`}
                   >
                     {inPlaylist ? (
@@ -748,11 +823,10 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                   ref={registerRowRef(index)}
                   onPointerDown={canManage ? onRowPointerDown(index) : undefined}
                   style={isBeingDragged ? { touchAction: 'none' } : undefined}
-                  className={`group p-3 rounded-2xl glass-card border flex items-center justify-between gap-3 sm:gap-4 transition-all select-none ${
-                    isBeingDragged
+                  className={`group p-3 rounded-2xl glass-card border flex items-center justify-between gap-3 sm:gap-4 transition-all select-none ${isBeingDragged
                       ? 'border-brand-gold bg-brand-gold/20 shadow-[0_12px_32px_rgba(245,195,68,0.28)] scale-[1.01] relative z-10'
                       : 'border-white/5 hover:border-brand-purple/40 bg-[#0d0d16]/70 hover:bg-[#141224]'
-                  }`}
+                    }`}
                 >
                   {/* Left: Grip Handle, Position / Play button & Thumbnail */}
                   <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
@@ -760,11 +834,10 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                       <span
                         onPointerDown={onHandlePointerDown(index)}
                         style={{ touchAction: 'none' }}
-                        className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
-                          isBeingDragged
+                        className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${isBeingDragged
                             ? 'text-brand-gold bg-brand-gold/20'
                             : 'text-neutral-500 hover:text-brand-gold hover:bg-white/10'
-                        }`}
+                          }`}
                         title="Press & hold or drag to move song up or down"
                         aria-label="Drag handle to reorder song"
                       >

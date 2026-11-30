@@ -59,8 +59,11 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
     window.location.hostname === '127.0.0.1' ||
     window.location.hostname.endsWith('.local')
   );
-  // Canonical public URL required by Facebook, Messenger, Famio.us, LinkedIn, Twitter crawlers:
-  const publicShareUrl = isLocalhost ? `https://chancetekone.us/playlists/${playlist.id}` : `${origin}/playlists/${playlist.id}`;
+  // Canonical public share URL carrying `?shared=1` so unauthenticated listeners get
+  // 2 free listens of this playlist + scoped DJChanceMix access before creating an account:
+  const publicShareUrl = isLocalhost
+    ? `https://chancetekone.us/playlists/${playlist.id}?shared=1`
+    : `${origin}/playlists/${playlist.id}?shared=1`;
   const shareUrl = publicShareUrl;
   const shareText = `Listen to "${playlist.name}" on ChanceTEK One: ${playlist.description || 'Curated music and media crate.'}`;
   const textMessageBody = `Listen to "${playlist.name}" on ChanceTEK One!\n\n${playlist.description || 'Curated music and media crate.'}\n\nStream crate here:\n${publicShareUrl}`;

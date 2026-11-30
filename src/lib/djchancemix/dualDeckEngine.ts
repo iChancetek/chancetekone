@@ -226,6 +226,7 @@ export class DualDeckMixerEngine {
   private onRequestNextTrack?: (currentActiveTrackId?: string) => DJTrackSource | null;
   private onTrackAdvanced?: (newActiveTrack: DJTrackSource) => void;
   private onBeforePlayExternalPause?: () => void;
+  private onQueueCompleted?: (lastTrack: DJTrackSource | null) => void;
   private userPaused = true;
   private visibilityCleanup: (() => void) | null = null;
 
@@ -642,10 +643,12 @@ export class DualDeckMixerEngine {
     onRequestNextTrack?: (currentActiveTrackId?: string) => DJTrackSource | null;
     onTrackAdvanced?: (track: DJTrackSource) => void;
     onBeforePlayExternalPause?: () => void;
+    onQueueCompleted?: (lastTrack: DJTrackSource | null) => void;
   }) {
     this.onRequestNextTrack = cbs.onRequestNextTrack;
     this.onTrackAdvanced = cbs.onTrackAdvanced;
     this.onBeforePlayExternalPause = cbs.onBeforePlayExternalPause;
+    this.onQueueCompleted = cbs.onQueueCompleted;
   }
 
   public subscribe(listener: (snap: MixerEngineSnapshot) => void): () => void {
@@ -2156,13 +2159,19 @@ export class DualDeckMixerEngine {
         void this.playTrack(upcoming);
       } else {
         ch.status = 'paused';
+        this.userPaused = true;
         this.stopSchedulerLoop();
+        this.stopScratchLoop();
         this.emit();
+        this.onQueueCompleted?.(ch.track);
       }
     } else {
       ch.status = 'paused';
+      this.userPaused = true;
       this.stopSchedulerLoop();
+      this.stopScratchLoop();
       this.emit();
+      this.onQueueCompleted?.(ch.track);
     }
   }
 
@@ -2413,6 +2422,29 @@ export class DualDeckMixerEngine {
     this.setManualScratchOverrideState(false);
     this.stopSchedulerLoop();
     this.stopScratchLoop();
+    this.emit();
+  }
+
+  public clearAllDecks(): void {
+    this.pauseAll();
+    for (const id of ['A', 'B'] as DeckId[]) {
+      const ch = this.decks[id];
+      ch.audio.removeAttribute('src');
+      try {
+        ch.audio.load();
+      } catch { }
+      ch.track = null;
+      ch.analysis = null;
+      ch.loadedSrc = '';
+      ch.status = 'empty';
+      ch.error = null;
+      ch.bufferReady = false;
+      ch.scratchPosSec = 0;
+    }
+    this.activePlan = null;
+    this.transitionPhase = 'idle';
+    this.transitionProgress = 0;
+    this.transitionInFlight = false;
     this.emit();
   }
 

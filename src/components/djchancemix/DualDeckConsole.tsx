@@ -78,6 +78,7 @@ interface DualDeckConsoleProps {
     partial: Partial<Pick<DeckEchoState, 'beatDivision' | 'wet' | 'feedback'>>
   ) => void;
   onTriggerDeckEchoOut: (deckId: DeckId) => void;
+  sharedPlaylistGuestMode?: boolean;
 }
 
 function formatTime(sec: number): string {
@@ -122,6 +123,7 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
   onToggleDeckEcho,
   onUpdateDeckEcho,
   onTriggerDeckEchoOut,
+  sharedPlaylistGuestMode = false,
 }) => {
   const [pickerDeck, setPickerDeck] = useState<DeckId | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -1073,11 +1075,20 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
-                <h4 className="text-base font-black text-white">
-                  Manually Load Song to Deck {pickerDeck}
-                </h4>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-base font-black text-white">
+                    Manually Load Song to Deck {pickerDeck}
+                  </h4>
+                  {sharedPlaylistGuestMode && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-brand-gold/15 border border-brand-gold/40 text-brand-gold text-[10px] font-black uppercase tracking-wider">
+                      Shared Playlist Tracks Only
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-neutral-400">
-                  Pick any song from your playlist, catalog, or local files to drop onto Deck {pickerDeck}.
+                  {sharedPlaylistGuestMode
+                    ? `Pick any song from this shared playlist to drop onto Deck ${pickerDeck}. Create a free account to unlock the full ChanceTEK One catalog.`
+                    : `Pick any song from your playlist, catalog, or local files to drop onto Deck ${pickerDeck}.`}
                 </p>
               </div>
               <button

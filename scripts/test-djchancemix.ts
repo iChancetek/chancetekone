@@ -30,6 +30,16 @@ import {
 import { buildDiverseStudioMix, toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
 import { compactAudioBufferForScratch } from '../src/lib/djchancemix/scratch/scratchAudioEngine';
 import { computeEchoDelaySec, DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
+import {
+  MAX_GUEST_SHARED_LISTENS,
+  beginSharedPlaylistListen,
+  buildGuestSignupRedirectUrl,
+  clearGuestSharedSession,
+  completeSharedPlaylistListen,
+  getActiveSharedPlaylistId,
+  getSharedPlaylistPreviewState,
+  markSharedPlaylistArrival,
+} from '../src/lib/auth/guestPreviewGate';
 
 const SR = 22050;
 
@@ -517,6 +527,93 @@ async function runTests() {
       peak = Math.max(peak, Math.abs(compact.left[i]) / 32768);
     }
     assert.ok(peak > 0.75 && peak <= 0.85, `Expected preserved ~0.8 amplitude, got ${peak}`);
+  });
+
+  await check('Shared Playlist Guest 2-Listen Gate allows 2 full listens + DJChanceMix continuity, then blocks listen #3 until account creation', () => {
+    const createMemoryStorage = () => {
+      const store = new Map<string, string>();
+      return {
+        getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => store.clear(),
+      };
+    };
+
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      localStorage: createMemoryStorage(),
+      sessionStorage: createMemoryStorage(),
+      location: { search: '?shared=1', pathname: '/playlists/pl-shared-1' },
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      markSharedPlaylistArrival('pl-shared-1', 'Friday Night R&B');
+      assert.equal(getActiveSharedPlaylistId(), 'pl-shared-1');
+      assert.equal(getSharedPlaylistPreviewState('pl-shared-1').listensRemaining, MAX_GUEST_SHARED_LISTENS);
+      assert.equal(getSharedPlaylistPreviewState('pl-shared-1').limitReached, false);
+
+      // Listen #1 starts
+      const l1 = beginSharedPlaylistListen('pl-shared-1', 'Friday Night R&B');
+      assert.equal(l1.allowed, true);
+      assert.equal(l1.consumedNewListen, true);
+      assert.equal(l1.listensUsed, 1);
+      assert.equal(l1.listensRemaining, 1);
+
+      // Switching from /playlists/[id] into DJChanceMix mid-listen continues Listen #1 without burning Listen #2!
+      const l1Continue = beginSharedPlaylistListen('pl-shared-1', 'Friday Night R&B');
+      assert.equal(l1Continue.allowed, true);
+      assert.equal(l1Continue.consumedNewListen, false);
+      assert.equal(l1Continue.listensUsed, 1);
+
+      // Listen #1 finishes
+      const afterL1 = completeSharedPlaylistListen('pl-shared-1');
+      assert.equal(afterL1.inProgressListen, false);
+      assert.equal(afterL1.listensUsed, 1);
+      assert.equal(afterL1.limitReached, false);
+
+      // Listen #2 starts & remains allowed until it completes
+      const l2 = beginSharedPlaylistListen('pl-shared-1', 'Friday Night R&B');
+      assert.equal(l2.allowed, true);
+      assert.equal(l2.consumedNewListen, true);
+      assert.equal(l2.listensUsed, 2);
+      assert.equal(l2.listensRemaining, 0);
+      assert.equal(getSharedPlaylistPreviewState('pl-shared-1').limitReached, false);
+
+      // Listen #2 finishes -> account creation gate activates
+      const afterL2 = completeSharedPlaylistListen('pl-shared-1');
+      assert.equal(afterL2.limitReached, true);
+
+      // 3rd listen attempt MUST be blocked
+      const l3 = beginSharedPlaylistListen('pl-shared-1', 'Friday Night R&B');
+      assert.equal(l3.allowed, false);
+      assert.equal(l3.limitReached, true);
+
+      // Signup redirect preserves shared playlist & DJChanceMix return destination
+      assert.equal(
+        buildGuestSignupRedirectUrl(undefined, 'pl-shared-1', 'djchancemix'),
+        '/signup?from=shared&playlist=pl-shared-1&returnTo=djchancemix'
+      );
+
+      // Creating an account clears all guest preview gates cleanly
+      clearGuestSharedSession();
+      (globalThis as any).window.location = { search: '', pathname: '/djchancemix' };
+      assert.equal(getActiveSharedPlaylistId(), null);
+      assert.equal(getSharedPlaylistPreviewState('pl-shared-1').limitReached, false);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = prevWindow;
+      }
+    }
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);
