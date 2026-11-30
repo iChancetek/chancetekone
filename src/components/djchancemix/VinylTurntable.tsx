@@ -75,7 +75,7 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
         setFingerOverlay(null);
         try {
           onTouchEnd(0);
-        } catch {}
+        } catch { }
       }
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
@@ -219,12 +219,12 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
         <div className="flex items-center gap-1.5">
           <span
             className={`px-2 py-0.5 rounded-md border font-black uppercase tracking-wider transition-colors ${liveDirection === 'backward'
-                ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-300'
-                : liveDirection === 'forward'
-                  ? isDeckA
-                    ? 'bg-brand-gold/15 border-brand-gold/45 text-brand-gold'
-                    : 'bg-cyan-500/15 border-cyan-400/45 text-cyan-300'
-                  : 'bg-white/5 border-white/15 text-neutral-400'
+              ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-300'
+              : liveDirection === 'forward'
+                ? isDeckA
+                  ? 'bg-brand-gold/15 border-brand-gold/45 text-brand-gold'
+                  : 'bg-cyan-500/15 border-cyan-400/45 text-cyan-300'
+                : 'bg-white/5 border-white/15 text-neutral-400'
               }`}
           >
             {liveDirection === 'forward' ? 'FWD ↻' : liveDirection === 'backward' ? 'REV ↺' : 'HOLD ■'}
@@ -247,8 +247,8 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
         <div className="flex items-center gap-1">
           <span
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9px] font-bold ${deck.scratch.bufferReady
-                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
-                : 'bg-white/5 border-white/10 text-neutral-400'
+              ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+              : 'bg-white/5 border-white/10 text-neutral-400'
               }`}
             title={
               deck.scratch.bufferReady

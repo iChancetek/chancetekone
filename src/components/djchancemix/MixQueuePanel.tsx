@@ -154,11 +154,10 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
               <button
                 type="button"
                 onClick={() => onTogglePlaylistAutoMix(!playlistMixSettings.autoMixEnabled)}
-                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-all ${
-                  playlistMixSettings.autoMixEnabled
-                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                    : 'bg-white/5 border-white/15 text-neutral-400'
-                }`}
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border cursor-pointer transition-all ${playlistMixSettings.autoMixEnabled
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                  : 'bg-white/5 border-white/15 text-neutral-400'
+                  }`}
                 title="Enable or disable AutoMix for this playlist"
               >
                 AutoMix: {playlistMixSettings.autoMixEnabled ? 'ON' : 'OFF'}
@@ -271,11 +270,10 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
       {/* Playlists Switcher with 1-Click "Mix Now" on Every Playlist */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         <div
-          className={`inline-flex items-center rounded-full border shrink-0 transition-all overflow-hidden ${
-            activePlaylistId === null
-              ? 'bg-brand-gold/20 border-brand-gold text-white shadow-md'
-              : 'bg-white/5 border-white/10 text-neutral-300'
-          }`}
+          className={`inline-flex items-center rounded-full border shrink-0 transition-all overflow-hidden ${activePlaylistId === null
+            ? 'bg-brand-gold/20 border-brand-gold text-white shadow-md'
+            : 'bg-white/5 border-white/10 text-neutral-300'
+            }`}
         >
           <button
             type="button"
@@ -300,11 +298,10 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
           return (
             <div
               key={pl.id}
-              className={`inline-flex items-center rounded-full border shrink-0 transition-all overflow-hidden ${
-                isSelected
-                  ? 'bg-brand-purple/40 border-brand-gold text-white shadow-md'
-                  : 'bg-white/5 border-white/10 text-neutral-300'
-              }`}
+              className={`inline-flex items-center rounded-full border shrink-0 transition-all overflow-hidden ${isSelected
+                ? 'bg-brand-purple/40 border-brand-gold text-white shadow-md'
+                : 'bg-white/5 border-white/10 text-neutral-300'
+                }`}
             >
               <button
                 type="button"
@@ -357,11 +354,10 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
               return (
                 <div
                   key={track.id}
-                  className={`p-2 rounded-xl border flex items-center justify-between gap-2 transition-all ${
-                    inQueue
-                      ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-200'
-                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
-                  }`}
+                  className={`p-2 rounded-xl border flex items-center justify-between gap-2 transition-all ${inQueue
+                    ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-200'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                    }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 bg-neutral-900">
@@ -449,26 +445,24 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
                 ref={registerRowRef(idx)}
                 onPointerDown={isEditingAllowedOnQueue && onReorderQueue ? onRowPointerDown(idx) : undefined}
                 style={isBeingDragged ? { touchAction: 'none' } : undefined}
-                className={`py-2.5 px-2.5 rounded-2xl flex items-center justify-between gap-2.5 transition-all select-none ${
-                  isBeingDragged
-                    ? 'bg-brand-gold/20 border border-brand-gold/70 shadow-[0_8px_24px_rgba(245,195,68,0.25)] scale-[1.01] relative z-10'
-                    : isCurrent
+                className={`py-2.5 px-2.5 rounded-2xl flex items-center justify-between gap-2.5 transition-all select-none ${isBeingDragged
+                  ? 'bg-brand-gold/20 border border-brand-gold/70 shadow-[0_8px_24px_rgba(245,195,68,0.25)] scale-[1.01] relative z-10'
+                  : isCurrent
                     ? 'bg-brand-gold/10 border border-brand-gold/30'
                     : isNext
-                    ? 'bg-cyan-500/10 border border-cyan-400/25'
-                    : 'hover:bg-white/[0.04] border border-transparent'
-                }`}
+                      ? 'bg-cyan-500/10 border border-cyan-400/25'
+                      : 'hover:bg-white/[0.04] border border-transparent'
+                  }`}
               >
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                   {isEditingAllowedOnQueue && onReorderQueue && orderedQueue.length > 1 && (
                     <span
                       onPointerDown={onHandlePointerDown(idx)}
                       style={{ touchAction: 'none' }}
-                      className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
-                        isBeingDragged
-                          ? 'text-brand-gold bg-brand-gold/20'
-                          : 'text-neutral-500 hover:text-brand-gold hover:bg-white/10'
-                      }`}
+                      className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${isBeingDragged
+                        ? 'text-brand-gold bg-brand-gold/20'
+                        : 'text-neutral-500 hover:text-brand-gold hover:bg-white/10'
+                        }`}
                       title="Press & hold or drag to reorder song"
                     >
                       <GripVertical className="w-3.5 h-3.5" />
@@ -480,11 +474,10 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onPlayTrackAt(idx)}
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                      isCurrent
-                        ? 'bg-brand-gold text-black shadow-md'
-                        : 'bg-white/5 hover:bg-brand-gold hover:text-black text-neutral-300'
-                    }`}
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${isCurrent
+                      ? 'bg-brand-gold text-black shadow-md'
+                      : 'bg-white/5 hover:bg-brand-gold hover:text-black text-neutral-300'
+                      }`}
                     title={`Play & mix from "${track.title}"`}
                   >
                     {isCurrent ? (
@@ -530,13 +523,12 @@ const MixQueuePanelInner: React.FC<MixQueuePanelProps> = ({
                   </span>
                   {compatScore !== null && (
                     <span
-                      className={`px-2 py-0.5 rounded-md font-bold ${
-                        compatScore >= 82
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : compatScore >= 65
+                      className={`px-2 py-0.5 rounded-md font-bold ${compatScore >= 82
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : compatScore >= 65
                           ? 'bg-brand-gold/20 text-brand-gold'
                           : 'bg-white/10 text-neutral-400'
-                      }`}
+                        }`}
                     >
                       {compatScore}%
                     </span>
