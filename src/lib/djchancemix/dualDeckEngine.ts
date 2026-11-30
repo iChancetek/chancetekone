@@ -244,6 +244,10 @@ export class DualDeckMixerEngine {
   private bindBackgroundContinuityGuards() {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const keepAudioAlive = () => {
+      // Restart smooth 60fps vinyl turntable spin immediately upon returning to screen!
+      if (!document.hidden) {
+        this.ensurePlatterSpinning();
+      }
       if (this.userPaused) return;
       const active = this.decks[this.activeDeckId];
       if (!active.track || active.audio.ended || active.scratchActive) return;
@@ -264,6 +268,10 @@ export class DualDeckMixerEngine {
         if (next.track && next.audio.paused && !next.audio.ended) {
           void next.audio.play().catch(() => { });
         }
+      }
+      // Restart smooth 60fps vinyl turntable spin immediately upon returning to screen!
+      if (!document.hidden) {
+        this.ensurePlatterSpinning();
       }
     };
 
@@ -290,6 +298,14 @@ export class DualDeckMixerEngine {
       setPreservesPitch(audio, true);
       audio.addEventListener('ended', () => this.handleDeckEnded(id));
       audio.addEventListener('error', () => this.handleDeckError(id));
+      const onDeckAudioStart = () => {
+        this.startSchedulerLoop();
+        if (typeof document === 'undefined' || !document.hidden) {
+          this.startScratchLoop();
+        }
+      };
+      audio.addEventListener('play', onDeckAudioStart);
+      audio.addEventListener('playing', onDeckAudioStart);
       audio.addEventListener('pause', () => {
         // Screen-lock / background continuity guard: if OS paused the active deck while screen turned off
         // and user did NOT press Pause, immediately resume so playlists never stop with screen off.
@@ -813,6 +829,7 @@ export class DualDeckMixerEngine {
       ch.status = 'playing';
       void ch.audio.play().catch(() => { });
       this.startSchedulerLoop();
+      this.startScratchLoop();
     } else if (ch.track) {
       ch.audio.pause();
       ch.status = 'paused';
@@ -1147,6 +1164,23 @@ export class DualDeckMixerEngine {
         ? `Deck ${deckId}: ${technique.replace(/-/g, ' ')} ACTIVE — press again to release.`
         : `Deck ${deckId}: engaging ${technique.replace(/-/g, ' ')} — press again to release.`,
     };
+  }
+
+  /**
+   * Public self-healing hook: ensures the 60fps vinyl platter spin loop is running whenever
+   * either Deck A or Deck B is playing or scratching and the screen is visible.
+   */
+  public ensurePlatterSpinning() {
+    if (typeof window === 'undefined') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const a = this.decks.A;
+    const b = this.decks.B;
+    const anySpinning =
+      Boolean(a.track && (!a.audio.paused || a.scratchActive || a.activeTechnique || a.physics.isTouching)) ||
+      Boolean(b.track && (!b.audio.paused || b.scratchActive || b.activeTechnique || b.physics.isTouching));
+    if (anySpinning && this.scratchRafId === null) {
+      this.startScratchLoop();
+    }
   }
 
   /**
@@ -1600,9 +1634,11 @@ export class DualDeckMixerEngine {
         !this.decks.A.scratchActive &&
         !this.decks.B.scratchActive
       ) {
+        this.userPaused = true;
         this.stopSchedulerLoop();
       }
     } else {
+      this.userPaused = false;
       this.onBeforePlayExternalPause?.();
       const other = this.decks[deckId === 'A' ? 'B' : 'A'];
       if (other.audio.paused && !other.scratchActive) {
@@ -2229,6 +2265,11 @@ export class DualDeckMixerEngine {
       this.stopSchedulerLoop();
       this.emit();
       return;
+    }
+
+    // Self-healing spin guard: never let vinyl platters sit frozen while audio is actively playing!
+    if (this.scratchRafId === null && !(typeof document !== 'undefined' && document.hidden)) {
+      this.startScratchLoop();
     }
 
     // 0. Post-BeatSync tempo glide back to natural 1.0x

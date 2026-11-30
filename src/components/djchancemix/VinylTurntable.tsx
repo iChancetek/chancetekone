@@ -61,35 +61,49 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
     deck.scratch.direction
   );
 
+  // Keep latest onTouchEnd callback in a ref so the orientation listener NEVER tears down mid-timer!
+  const onTouchEndRef = useRef(onTouchEnd);
+  onTouchEndRef.current = onTouchEnd;
+
   // Rotation & Viewport Stability Guard:
-  // Cancels any stuck pointer touch and briefly suspends 60fps DOM rotation transforms
-  // during portrait <-> landscape transitions so mobile WebKit never crashes its compositor.
+  // Cancels any stuck pointer touch during portrait <-> landscape rotation without EVER leaving
+  // the platter rotation flag stuck `true`!
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    const handleViewportShift = () => {
+    const handleOrientationShift = () => {
       isRotatingViewportRef.current = true;
       if (activePointerIdRef.current !== null) {
         activePointerIdRef.current = null;
         smoothedVelRef.current = 0;
         setFingerOverlay(null);
         try {
-          onTouchEnd(0);
+          onTouchEndRef.current(0);
         } catch { }
       }
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         isRotatingViewportRef.current = false;
-      }, 220);
+        getSharedDJMixerEngine().ensurePlatterSpinning();
+      }, 180);
     };
-    window.addEventListener('orientationchange', handleViewportShift);
-    window.addEventListener('resize', handleViewportShift);
+    window.addEventListener('orientationchange', handleOrientationShift);
     return () => {
       if (settleTimer) clearTimeout(settleTimer);
-      window.removeEventListener('orientationchange', handleViewportShift);
-      window.removeEventListener('resize', handleViewportShift);
+      isRotatingViewportRef.current = false;
+      window.removeEventListener('orientationchange', handleOrientationShift);
     };
-  }, [onTouchEnd]);
+  }, []);
+
+  // Ensure the engine's 60fps platter spin loop is active whenever this deck is playing
+  const deckIsSpinning =
+    deck.status === 'playing' || deck.status === 'transitioning' || deck.scratch.isScratchAudioActive;
+  useEffect(() => {
+    if (deckIsSpinning) {
+      isRotatingViewportRef.current = false;
+      getSharedDJMixerEngine().ensurePlatterSpinning();
+    }
+  }, [deckIsSpinning]);
 
   // Subscribe to 60fps zero-rerender DOM platter telemetry directly from DualDeckMixerEngine.
   // IMPORTANT: Only mutate CSS transform on platterRef and textContent on the childless
@@ -113,6 +127,7 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
 
     // Initial position sync
     applyTelemetry(deck.scratch.angleRad, deck.scratch.velocity, deck.scratch.direction);
+    engine.ensurePlatterSpinning();
 
     const unsub = engine.subscribeScratchTelemetry((t: LiveScratchTelemetry) => {
       if (t.deckId !== deckId) return;
@@ -350,6 +365,7 @@ const VinylTurntableInner: React.FC<VinylTurntableProps> = ({
               ref={platterRef}
               className="relative w-full h-full rounded-full overflow-hidden bg-[#09090d]"
               style={{
+                willChange: isPlayingDeck || isTouching ? 'transform' : 'auto',
                 backgroundImage:
                   'repeating-radial-gradient(circle at center, rgba(255,255,255,0.045) 0px, rgba(255,255,255,0.045) 1px, transparent 1.5px, transparent 4px)',
               }}
