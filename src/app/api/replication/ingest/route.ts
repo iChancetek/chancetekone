@@ -1,4 +1,6 @@
 import { timingSafeEqual } from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getFirebaseAdmin } from '../../../../../firebaseAdmin.js';
 import {
@@ -376,6 +378,61 @@ async function checkExistingItem(
   return false;
 }
 
+interface PermanentReplicationLogEntry {
+  runId: string | null;
+  date: string;
+  time: string;
+  timestamp: string;
+  mediaType: string;
+  targetArea: string;
+  itemId: string;
+  title: string;
+  creator: string;
+  albumTitle: string | null;
+  triggerSource: string;
+  outcome: 'overwritten' | 'replicated';
+  sourcePlatform: '8ofspadesworks';
+}
+
+function appendLocalReplicationLog(entry: PermanentReplicationLogEntry & { id: string }): void {
+  try {
+    const dir = path.join(process.cwd(), '.data');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'replication_logs.json');
+    let existing: Array<PermanentReplicationLogEntry & { id: string }> = [];
+    if (fs.existsSync(file)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+        if (Array.isArray(parsed)) existing = parsed;
+      } catch {
+        existing = [];
+      }
+    }
+    existing.unshift(entry);
+    fs.writeFileSync(file, JSON.stringify(existing.slice(0, 2000), null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('[Replication Ingest] Local replication log mirror warning:', err);
+  }
+}
+
+async function persistPermanentReplicationLog(
+  entry: PermanentReplicationLogEntry
+): Promise<string | null> {
+  let logId: string | null = null;
+  if (canUseFirebaseAdmin()) {
+    try {
+      const { adminDb } = await getFirebaseAdmin();
+      const docRef = await adminDb.collection('replication_logs').add(entry);
+      logId = docRef.id;
+    } catch (err) {
+      console.warn('[Replication Ingest] Firestore replication_logs write failed:', err);
+    }
+  }
+  const fallbackId = logId || `rep-log-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  appendLocalReplicationLog({ id: fallbackId, ...entry });
+  return fallbackId;
+}
+
 // 1. Health check used by "Test Connection" on 8 Of Spades Works
 export async function GET(req: NextRequest) {
   if (!isAuthorized(req)) {
@@ -496,15 +553,39 @@ export async function POST(req: NextRequest) {
 
     const result = await applyCatalogOps(ops, 'replication:8ofspadesworks');
 
+    // Persist a permanent replication log on ChanceTEKOne.us (Date, Time, Song/Content)
+    const outcome: 'overwritten' | 'replicated' = exists ? 'overwritten' : 'replicated';
+    const nowIso = new Date().toISOString();
+    const replicationLogEntry: PermanentReplicationLogEntry = {
+      runId: body.replicationLog?.runId || body.runId || null,
+      date: body.replicationLog?.date || nowIso.slice(0, 10),
+      time: body.replicationLog?.time || `${nowIso.slice(11, 19)} UTC`,
+      timestamp: body.replicationLog?.timestamp || nowIso,
+      mediaType: String(mediaType || mapping.tombstonePrefix),
+      targetArea: displayArea,
+      itemId: String(item.id),
+      title: String(item.title),
+      creator: String(
+        item.artistName || item.author || item.host || item.creator || '8 Of Spades Works'
+      ),
+      albumTitle: item.albumTitle || item.album || null,
+      triggerSource: String(body.triggerSource || 'manual_agent'),
+      outcome,
+      sourcePlatform: '8ofspadesworks',
+    };
+    const logId = await persistPermanentReplicationLog(replicationLogEntry);
+
     return NextResponse.json(
       {
         ok: true,
-        status: exists ? 'overwritten' : 'replicated',
+        status: outcome,
         overwritten: exists,
         id: itemId,
         targetArea: displayArea,
         collection: firestoreCollectionName(mapping.catalogCollection),
         revision: result.revision,
+        logId,
+        replicationLog: replicationLogEntry,
         message: exists
           ? `Overwrote "${item.title}" in ChanceTEKOne ${displayArea}`
           : `Replicated "${item.title}" to ChanceTEKOne ${displayArea}`,

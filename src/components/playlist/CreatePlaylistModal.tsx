@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import {
@@ -22,6 +22,9 @@ import {
   Users,
   UserPlus,
   Mic,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { Playlist, PlaylistType, PlaylistVisibility } from '@/types/playlist';
 import { MediaType } from '@/types/media';
@@ -39,6 +42,7 @@ import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { MediaCatalogService } from '@/lib/media/MediaCatalogService';
 import { filterAndRankTracks, matchesGenericMediaSearch } from '@/lib/search/universalSearch';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { usePressHoldReorder } from '@/hooks/usePressHoldReorder';
 
 interface SelectedMedia {
   mediaId: string;
@@ -166,6 +170,35 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
   );
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogType, setCatalogType] = useState<MediaType | 'podcast'>('music');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCommitSelectedOrder = useCallback((reordered: SelectedMedia[]) => {
+    setSelectedMedia(reordered);
+  }, []);
+
+  const {
+    containerRef: selectedListRef,
+    displayItems: orderedSelectedMedia,
+    draggingIndex: selectedDraggingIdx,
+    registerRowRef: registerSelectedRowRef,
+    onRowPointerDown: onSelectedRowPointerDown,
+    onHandlePointerDown: onSelectedHandlePointerDown,
+  } = usePressHoldReorder<SelectedMedia>({
+    items: selectedMedia,
+    enabled: isOpen && selectedMedia.length > 1,
+    onCommitOrder: handleCommitSelectedOrder,
+  });
+
+  const moveSelectedItem = (idx: number, direction: 'up' | 'down') => {
+    const target = direction === 'up' ? idx - 1 : idx + 1;
+    if (target < 0 || target >= selectedMedia.length) return;
+    setSelectedMedia((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setMounted(true);
@@ -304,9 +337,9 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
   ];
 
   const VISIBILITY_OPTIONS: Array<{ id: PlaylistVisibility; label: string; icon: any; desc: string }> = [
-    { id: 'public', label: 'Public', icon: Globe, desc: 'Discoverable by platform members' },
-    { id: 'unlisted', label: 'Unlisted', icon: LinkIcon, desc: 'Only people with the link' },
-    { id: 'private', label: 'Private', icon: Lock, desc: 'Only visible to you' },
+    { id: 'public', label: 'Public', icon: Globe, desc: 'Public playlist only (no personal copy)' },
+    { id: 'unlisted', label: 'Unlisted', icon: LinkIcon, desc: 'Personal playlist — share by link' },
+    { id: 'private', label: 'Private', icon: Lock, desc: 'Personal playlist — visible only to you' },
   ];
 
   const filteredCatalog = getFilteredCatalog();
@@ -413,26 +446,36 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
             </div>
           </div>
 
-          {/* ===== MEDIA BROWSER ===== */}
-          <div className="space-y-3 p-4 rounded-2xl bg-white/[0.03] border border-white/10">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold uppercase tracking-wider text-neutral-300 flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-brand-gold" />
-                Add Media to Playlist
-              </label>
-              {selectedMedia.length > 0 && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-gold/20 text-brand-gold border border-brand-gold/40">
-                  {selectedMedia.length} selected
+          {/* ===== MEDIA BROWSER — SEARCH & ADD MORE SONGS ===== */}
+          <div className="space-y-3 p-4 rounded-2xl bg-white/[0.03] border border-brand-gold/25">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-brand-gold" />
+                  <span>Search &amp; Add Songs to Playlist</span>
+                </label>
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  Search the catalog and tap songs to stack as many tracks as you want before creating.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-white/10 text-neutral-300">
+                  {filteredCatalog.length} found
                 </span>
-              )}
+                {selectedMedia.length > 0 && (
+                  <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-brand-gold/20 text-brand-gold border border-brand-gold/40">
+                    {selectedMedia.length} added
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Catalog type tabs */}
-            <div className="flex items-center gap-1 bg-white/5 p-1 rounded-2xl border border-white/10 w-fit">
+            <div className="flex flex-wrap items-center gap-1 bg-white/5 p-1 rounded-2xl border border-white/10 w-fit">
               <button
                 type="button"
                 onClick={() => setCatalogType('music')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   catalogType === 'music' ? 'bg-brand-purple text-white shadow-sm' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -442,7 +485,7 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
               <button
                 type="button"
                 onClick={() => setCatalogType('video')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   catalogType === 'video' ? 'bg-brand-purple text-white shadow-sm' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -452,7 +495,7 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
               <button
                 type="button"
                 onClick={() => setCatalogType('audiobook')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   catalogType === 'audiobook' ? 'bg-brand-purple text-white shadow-sm' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -462,7 +505,7 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
               <button
                 type="button"
                 onClick={() => setCatalogType('podcast')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   catalogType === 'podcast' ? 'bg-brand-purple text-white shadow-sm' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -471,104 +514,219 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
               </button>
             </div>
 
-            {/* Search input */}
+            {/* Search input with Clear button */}
             <div className="relative">
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-brand-gold absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={catalogQuery}
                 onChange={(e) => setCatalogQuery(e.target.value)}
-                placeholder={`Search ${catalogType} catalog...`}
-                className="w-full pl-10 pr-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white placeholder-neutral-400 focus:outline-none focus:border-brand-purple transition-all"
+                placeholder={`Search ${catalogType} by title, artist, album, or genre to add more...`}
+                className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white placeholder-neutral-400 focus:outline-none focus:border-brand-gold transition-all"
               />
+              {catalogQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatalogQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-neutral-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Catalog items grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-              {filteredCatalog.map((item: any) => {
-                const mediaId = item.id;
-                const title = item.title;
-                const artistName =
-                  item.artistName ||
-                  item.author ||
-                  (item.showTitle ? `${item.showTitle} • ${item.host || ''}`.trim() : item.host) ||
-                  '';
-                const coverUrl = item.coverUrl || item.thumbnailUrl || '/images/studio_cover.jpg';
-                const selected = isSelected(mediaId, catalogType);
+            {filteredCatalog.length === 0 ? (
+              <div className="py-6 text-center rounded-xl bg-black/30 border border-white/5 space-y-1">
+                <p className="text-xs font-bold text-neutral-300">No matches for &ldquo;{catalogQuery}&rdquo;</p>
+                <button
+                  type="button"
+                  onClick={() => setCatalogQuery('')}
+                  className="text-[11px] font-bold text-brand-gold hover:underline cursor-pointer"
+                >
+                  Clear search to browse all {catalogType}
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                {filteredCatalog.map((item: any) => {
+                  const mediaId = item.id;
+                  const title = item.title;
+                  const artistName =
+                    item.artistName ||
+                    item.author ||
+                    (item.showTitle ? `${item.showTitle} • ${item.host || ''}`.trim() : item.host) ||
+                    '';
+                  const coverUrl = item.coverUrl || item.thumbnailUrl || '/images/studio_cover.jpg';
+                  const selected = isSelected(mediaId, catalogType);
 
-                return (
-                  <button
-                    key={mediaId}
-                    type="button"
-                    onClick={() =>
-                      toggleMediaSelection({
-                        mediaId,
-                        mediaType: catalogType,
-                        title,
-                        artistName,
-                        coverUrl,
-                        duration: item.duration,
-                        audioUrl: item.audioUrl || (catalogType === 'podcast' && item.mediaType !== 'video' ? item.mediaUrl : undefined),
-                        videoUrl: item.videoUrl || (catalogType === 'podcast' && item.mediaType === 'video' ? item.mediaUrl : undefined),
-                        genre: item.genre || item.category,
-                      })
-                    }
-                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition-all text-left ${
-                      selected
-                        ? 'bg-brand-purple/30 border-brand-gold shadow-sm'
-                        : 'bg-white/5 border-white/5 hover:border-brand-purple/30 hover:bg-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-white/10">
-                        <Image src={coverUrl} alt={title} fill className="object-cover" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold text-white truncate">{title}</p>
-                        <p className="text-[10px] text-neutral-400 truncate">{artistName}</p>
-                      </div>
-                    </div>
-
-                    <div
-                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  return (
+                    <button
+                      key={mediaId}
+                      type="button"
+                      onClick={() =>
+                        toggleMediaSelection({
+                          mediaId,
+                          mediaType: catalogType,
+                          title,
+                          artistName,
+                          coverUrl,
+                          duration: item.duration,
+                          audioUrl: item.audioUrl || (catalogType === 'podcast' && item.mediaType !== 'video' ? item.mediaUrl : undefined),
+                          videoUrl: item.videoUrl || (catalogType === 'podcast' && item.mediaType === 'video' ? item.mediaUrl : undefined),
+                          genre: item.genre || item.category,
+                        })
+                      }
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition-all text-left cursor-pointer ${
                         selected
-                          ? 'bg-brand-gold text-black'
-                          : 'border border-white/20'
+                          ? 'bg-brand-purple/30 border-brand-gold shadow-sm'
+                          : 'bg-white/5 border-white/5 hover:border-brand-gold/40 hover:bg-white/10'
                       }`}
                     >
-                      {selected ? (
-                        <Check className="w-3 h-3 stroke-[3]" />
-                      ) : (
-                        <Plus className="w-3 h-3 text-neutral-400" />
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Selected items preview */}
-            {selectedMedia.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-white/10">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                  Selected ({selectedMedia.length})
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedMedia.map((m) => (
-                    <button
-                      key={`${m.mediaType}-${m.mediaId}`}
-                      type="button"
-                      onClick={() => toggleMediaSelection(m)}
-                      className="flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-full bg-brand-purple/30 border border-brand-purple/50 text-[10px] font-semibold text-white hover:bg-red-500/20 hover:border-red-500/40 hover:text-red-300 transition-all group"
-                      title={`Remove "${m.title}"`}
-                    >
-                      <div className="relative w-4 h-4 rounded-full overflow-hidden shrink-0">
-                        <Image src={m.coverUrl} alt={m.title} fill className="object-cover" />
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-white/10">
+                          <Image src={coverUrl} alt={title} fill unoptimized className="object-cover" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-bold text-white truncate">{title}</p>
+                          <p className="text-[10px] text-neutral-400 truncate">{artistName}</p>
+                        </div>
                       </div>
-                      <span className="truncate max-w-[100px]">{m.title}</span>
-                      <Minus className="w-3 h-3 text-neutral-400 group-hover:text-red-400 shrink-0" />
+
+                      <span
+                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+                          selected
+                            ? 'bg-brand-gold text-black'
+                            : 'bg-white/10 text-brand-gold hover:bg-brand-gold/20'
+                        }`}
+                      >
+                        {selected ? (
+                          <>
+                            <Check className="w-3 h-3 stroke-[3]" />
+                            <span>Added</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" />
+                            <span>Add</span>
+                          </>
+                        )}
+                      </span>
                     </button>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Selected Songs Sequence — Press & Hold to Reorder + Search & Add More button */}
+            {selectedMedia.length > 0 && (
+              <div className="space-y-2 pt-3 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-brand-gold">
+                      Playlist Song Order ({selectedMedia.length})
+                    </p>
+                    {selectedMedia.length > 1 && (
+                      <p className="text-[10px] text-neutral-400">
+                        Press &amp; hold any song (or drag its grip) to arrange order.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatalogQuery('');
+                      searchInputRef.current?.focus();
+                      searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-brand-gold/15 hover:bg-brand-gold/25 border border-brand-gold/40 text-[11px] font-extrabold text-brand-gold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Search &amp; Add More Songs</span>
+                  </button>
+                </div>
+
+                <div
+                  ref={selectedListRef}
+                  className="divide-y divide-white/5 max-h-48 overflow-y-auto rounded-xl bg-black/30 border border-white/10"
+                >
+                  {orderedSelectedMedia.map((m, idx) => {
+                    const isDragged = selectedDraggingIdx === idx;
+                    return (
+                      <div
+                        key={`${m.mediaType}-${m.mediaId}`}
+                        ref={registerSelectedRowRef(idx)}
+                        onPointerDown={onSelectedRowPointerDown(idx)}
+                        style={isDragged ? { touchAction: 'none' } : undefined}
+                        className={`p-2 flex items-center justify-between gap-2 select-none transition-all ${
+                          isDragged
+                            ? 'bg-brand-gold/20 border-y border-brand-gold/60 scale-[1.01] relative z-10'
+                            : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {selectedMedia.length > 1 && (
+                            <span
+                              onPointerDown={onSelectedHandlePointerDown(idx)}
+                              style={{ touchAction: 'none' }}
+                              className="p-0.5 text-neutral-400 hover:text-brand-gold cursor-grab active:cursor-grabbing shrink-0"
+                              title="Drag to reorder"
+                            >
+                              <GripVertical className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                          <span className="w-4 text-center text-[10px] font-mono font-bold text-brand-gold shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="relative w-7 h-7 rounded-md overflow-hidden shrink-0 border border-white/10">
+                            <Image src={m.coverUrl} alt={m.title} fill unoptimized className="object-cover pointer-events-none" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-white truncate">{m.title}</p>
+                            <p className="text-[10px] text-neutral-400 truncate">{m.artistName}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {selectedMedia.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => moveSelectedItem(idx, 'up')}
+                                disabled={idx === 0}
+                                className="p-1 rounded bg-white/5 hover:bg-white/15 text-neutral-300 disabled:opacity-25 cursor-pointer"
+                                title="Move up"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveSelectedItem(idx, 'down')}
+                                disabled={idx === orderedSelectedMedia.length - 1}
+                                className="p-1 rounded bg-white/5 hover:bg-white/15 text-neutral-300 disabled:opacity-25 cursor-pointer"
+                                title="Move down"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleMediaSelection(m)}
+                            className="p-1 rounded bg-white/5 hover:bg-red-500/25 text-neutral-400 hover:text-red-400 cursor-pointer"
+                            title={`Remove "${m.title}"`}
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

@@ -37,6 +37,8 @@ import { UserAvatar } from '@/components/navigation/UserAvatar';
 import { SocialCommentService } from '@/lib/social/SocialCommentService';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { AuthModal } from '@/components/auth/AuthModal';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
 
 interface CommentSectionProps {
   contentId: string;
@@ -87,6 +89,7 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
   // In-place editing state
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [pendingDeleteCommentId, setPendingDeleteCommentId] = useState<string | null>(null);
 
   const refreshComments = () => {
     setComments(SocialCommentService.getComments(contentId, contentKey));
@@ -127,13 +130,40 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
   };
 
   const handleDelete = (commentId: string) => {
-    if (window.confirm('Are you sure you want to delete this comment? This action cannot be undone.')) {
-      SocialCommentService.deleteComment(commentId, userId, isAdmin);
-      if (editingCommentId === commentId) {
-        setEditingCommentId(null);
-        setEditingText('');
+    setPendingDeleteCommentId(commentId);
+  };
+
+  const executeConfirmedDelete = () => {
+    if (!pendingDeleteCommentId) return;
+    const targetId = pendingDeleteCommentId;
+    // Locate comment (top-level or nested reply) so we can archive it for 30-day Account Recovery
+    let foundComment: Comment | undefined = comments.find((c) => c.id === targetId);
+    if (!foundComment) {
+      for (const c of comments) {
+        const reply = c.replies?.find((r) => r.id === targetId);
+        if (reply) {
+          foundComment = reply;
+          break;
+        }
       }
     }
+    if (foundComment) {
+      AccountRecoveryService.archiveDeletedItem({
+        userId,
+        email: profile?.email || user?.email,
+        kind: 'comment',
+        itemId: foundComment.id,
+        title: foundComment.text.slice(0, 80) + (foundComment.text.length > 80 ? '…' : ''),
+        subtitle: contentTitle ? `Comment on "${contentTitle}"` : `Comment (${contentType})`,
+        payload: foundComment,
+      });
+    }
+    SocialCommentService.deleteComment(targetId, userId, isAdmin);
+    if (editingCommentId === targetId) {
+      setEditingCommentId(null);
+      setEditingText('');
+    }
+    setPendingDeleteCommentId(null);
   };
 
   const handleStartEdit = (comment: Comment) => {
@@ -304,8 +334,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
             <button
               onClick={() => setSortBy('newest')}
               className={`px-3 py-1 rounded-lg transition-all ${sortBy === 'newest'
-                  ? 'bg-brand-gold text-black font-extrabold shadow-sm'
-                  : 'text-neutral-400 hover:text-white'
+                ? 'bg-brand-gold text-black font-extrabold shadow-sm'
+                : 'text-neutral-400 hover:text-white'
                 }`}
             >
               Newest
@@ -313,8 +343,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
             <button
               onClick={() => setSortBy('top')}
               className={`px-3 py-1 rounded-lg transition-all ${sortBy === 'top'
-                  ? 'bg-brand-gold text-black font-extrabold shadow-sm'
-                  : 'text-neutral-400 hover:text-white'
+                ? 'bg-brand-gold text-black font-extrabold shadow-sm'
+                : 'text-neutral-400 hover:text-white'
                 }`}
             >
               Top Reacted 🔥
@@ -352,8 +382,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
               user?.uid === comment.userId ||
               Boolean(
                 profile?.email &&
-                  comment.userEmail &&
-                  comment.userEmail.toLowerCase() === profile.email.toLowerCase()
+                comment.userEmail &&
+                comment.userEmail.toLowerCase() === profile.email.toLowerCase()
               );
             const displayAvatar = isAuthor && profile ? profile.avatarUrl : comment.userAvatar;
             const displayVideo = isAuthor && profile ? profile.profileVideoUrl : comment.userVideoUrl;
@@ -365,8 +395,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
               <div
                 key={comment.id}
                 className={`relative group rounded-3xl transition-all duration-200 border p-4 sm:p-5 ${comment.isPinned
-                    ? 'bg-gradient-to-b from-amber-500/[0.08] via-white/[0.03] to-transparent border-amber-500/30 shadow-[0_0_30px_rgba(245,195,68,0.08)]'
-                    : 'bg-white/[0.03] hover:bg-white/[0.05] border-white/5 hover:border-white/10'
+                  ? 'bg-gradient-to-b from-amber-500/[0.08] via-white/[0.03] to-transparent border-amber-500/30 shadow-[0_0_30px_rgba(245,195,68,0.08)]'
+                  : 'bg-white/[0.03] hover:bg-white/[0.05] border-white/5 hover:border-white/10'
                   }`}
               >
                 {/* Pinned Tag */}
@@ -421,8 +451,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                       <button
                         onClick={() => handleTogglePin(comment.id)}
                         className={`p-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${comment.isPinned
-                            ? 'text-brand-gold border-amber-500/40 bg-amber-500/10'
-                            : 'text-neutral-400 hover:text-white border-transparent hover:border-white/10'
+                          ? 'text-brand-gold border-amber-500/40 bg-amber-500/10'
+                          : 'text-neutral-400 hover:text-white border-transparent hover:border-white/10'
                           }`}
                         title={comment.isPinned ? 'Unpin thread' : 'Pin thread to top'}
                       >
@@ -512,8 +542,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                           key={emoji.key}
                           onClick={(e) => handleToggleReaction(comment.id, emoji.key, e)}
                           className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${hasReacted
-                              ? emoji.activeColor
-                              : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
+                            ? emoji.activeColor
+                            : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300 hover:text-white'
                             }`}
                           title={`React with ${emoji.label}`}
                         >
@@ -613,8 +643,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                             user?.uid === reply.userId ||
                             Boolean(
                               profile?.email &&
-                                reply.userEmail &&
-                                reply.userEmail.toLowerCase() === profile.email.toLowerCase()
+                              reply.userEmail &&
+                              reply.userEmail.toLowerCase() === profile.email.toLowerCase()
                             );
                           const replyAvatar = isReplyAuthor && profile ? profile.avatarUrl : reply.userAvatar;
                           const replyVideo = isReplyAuthor && profile ? profile.profileVideoUrl : reply.userVideoUrl;
@@ -715,8 +745,8 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
                                       key={emoji.key}
                                       onClick={(e) => handleToggleReaction(reply.id, emoji.key, e)}
                                       className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all cursor-pointer ${hasReacted
-                                          ? emoji.activeColor
-                                          : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300'
+                                        ? emoji.activeColor
+                                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-300'
                                         }`}
                                     >
                                       <span>{emoji.icon}</span>
@@ -773,6 +803,17 @@ export const CommentSection: React.FC<CommentSectionProps> = ({
           })
         )}
       </div>
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteCommentId)}
+        title="Delete Comment?"
+        description="Are you sure you want to delete this comment from the discussion?"
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Delete"
+        onCancel={() => setPendingDeleteCommentId(null)}
+        onConfirm={executeConfirmedDelete}
+      />
 
       {/* Auth Gate for Visitors */}
       {showAuthModal && (

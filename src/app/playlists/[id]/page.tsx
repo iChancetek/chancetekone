@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, use } from 'react';
+import React, { useState, useEffect, use, useCallback } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -31,6 +31,7 @@ import {
   Radio,
   Eye,
   MessageSquare,
+  GripVertical,
 } from 'lucide-react';
 import { Playlist, PlaylistItem, PlaylistType } from '@/types/playlist';
 import { MediaType, Track, Video, Audiobook } from '@/types/media';
@@ -47,6 +48,8 @@ import { EditPlaylistModal } from '@/components/playlist/EditPlaylistModal';
 import { SharePlaylistModal } from '@/components/playlist/SharePlaylistModal';
 import { AuthPromptModal } from '@/components/auth/AuthPromptModal';
 import { ReactionButtons } from '@/components/social/ReactionButtons';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
+import { usePressHoldReorder } from '@/hooks/usePressHoldReorder';
 
 export default function PlaylistDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
@@ -67,6 +70,7 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showAddDrawer, setShowAddDrawer] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<PlaylistItem | null>(null);
 
   // Add content catalog search state
   const [catalogQuery, setCatalogQuery] = useState('');
@@ -204,6 +208,39 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
       loadPlaylist();
     }
   };
+
+  const handleCommitPressHoldOrder = useCallback(
+    (reordered: PlaylistItem[]) => {
+      if (!playlist || !currentUserId || !canManage) return;
+      const itemIds = reordered.map((it) => it.id);
+      const res = PlaylistService.reorderPlaylistItems(
+        playlist.id,
+        currentUserId,
+        itemIds,
+        isAdmin,
+        currentEmail
+      );
+      if (res.success && res.items) {
+        const updated = { ...playlist, items: res.items };
+        setPlaylist(updated);
+        void PlaylistService.syncPlaylistNow(updated);
+      }
+    },
+    [playlist, currentUserId, canManage, isAdmin, currentEmail]
+  );
+
+  const {
+    containerRef: sequenceContainerRef,
+    displayItems: orderedItems,
+    draggingIndex,
+    registerRowRef,
+    onRowPointerDown,
+    onHandlePointerDown,
+  } = usePressHoldReorder<PlaylistItem>({
+    items: playlist?.items || [],
+    enabled: Boolean(canManage && playlist && playlist.items.length > 1),
+    onCommitOrder: handleCommitPressHoldOrder,
+  });
 
   const handleAddMedia = (mediaId: string, mediaType: MediaType) => {
     if (!playlist || !currentUserId) return;
@@ -678,7 +715,7 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
           </h2>
           {canManage && playlist.items.length > 1 && (
             <p className="text-xs text-neutral-400">
-              Use arrow buttons to adjust playlist order.
+              Press &amp; hold any song (or drag its grip handle) to move it up or down.
             </p>
           )}
         </div>
@@ -701,17 +738,39 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
             )}
           </div>
         ) : (
-          <div className="space-y-2">
-            {playlist.items.map((item, index) => {
-              const ItemTypeIcon = getTypeIcon(item.mediaType);
+          <div ref={sequenceContainerRef} className="space-y-2">
+            {orderedItems.map((item, index) => {
+              const isBeingDragged = draggingIndex === index;
 
               return (
                 <div
                   key={item.id}
-                  className="group p-3 rounded-2xl glass-card border border-white/5 hover:border-brand-purple/40 flex items-center justify-between gap-3 sm:gap-4 transition-all bg-[#0d0d16]/70 hover:bg-[#141224]"
+                  ref={registerRowRef(index)}
+                  onPointerDown={canManage ? onRowPointerDown(index) : undefined}
+                  style={isBeingDragged ? { touchAction: 'none' } : undefined}
+                  className={`group p-3 rounded-2xl glass-card border flex items-center justify-between gap-3 sm:gap-4 transition-all select-none ${
+                    isBeingDragged
+                      ? 'border-brand-gold bg-brand-gold/20 shadow-[0_12px_32px_rgba(245,195,68,0.28)] scale-[1.01] relative z-10'
+                      : 'border-white/5 hover:border-brand-purple/40 bg-[#0d0d16]/70 hover:bg-[#141224]'
+                  }`}
                 >
-                  {/* Left: Position / Play button & Thumbnail */}
-                  <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                  {/* Left: Grip Handle, Position / Play button & Thumbnail */}
+                  <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+                    {canManage && (
+                      <span
+                        onPointerDown={onHandlePointerDown(index)}
+                        style={{ touchAction: 'none' }}
+                        className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
+                          isBeingDragged
+                            ? 'text-brand-gold bg-brand-gold/20'
+                            : 'text-neutral-500 hover:text-brand-gold hover:bg-white/10'
+                        }`}
+                        title="Press & hold or drag to move song up or down"
+                        aria-label="Drag handle to reorder song"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </span>
+                    )}
                     <div className="w-7 text-center shrink-0">
                       <button
                         onClick={() => handlePlayItem(item, index)}
@@ -724,7 +783,7 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                     </div>
 
                     <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-white/10 bg-black/50">
-                      <Image src={item.coverUrl} alt={item.title} fill className="object-cover" />
+                      <Image src={item.coverUrl} alt={item.title} fill className="object-cover pointer-events-none" />
                       <div className="absolute top-1 left-1 px-1 rounded bg-black/70 backdrop-blur-sm text-[8px] font-bold uppercase text-brand-gold">
                         {item.mediaType}
                       </div>
@@ -737,10 +796,13 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                       <div className="flex items-center gap-2 text-[11px] text-neutral-400">
                         <span className="truncate">{item.artistName}</span>
                         {item.bpm && (
-                          <span className="text-brand-neon font-mono">Â· {item.bpm} BPM</span>
+                          <span className="text-brand-neon font-mono">· {item.bpm} BPM</span>
                         )}
                         {item.genre && (
-                          <span className="hidden sm:inline text-neutral-400">Â· {item.genre}</span>
+                          <span className="hidden sm:inline text-neutral-400">· {item.genre}</span>
+                        )}
+                        {isBeingDragged && (
+                          <span className="text-brand-gold font-bold">Moving...</span>
                         )}
                       </div>
                     </div>
@@ -757,22 +819,22 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                         <button
                           onClick={() => handleMoveItem(index, 'up')}
                           disabled={index === 0}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white disabled:opacity-20 transition-colors"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white disabled:opacity-20 transition-colors cursor-pointer"
                           title="Move Up"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleMoveItem(index, 'down')}
-                          disabled={index === playlist.items.length - 1}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white disabled:opacity-20 transition-colors"
+                          disabled={index === orderedItems.length - 1}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white disabled:opacity-20 transition-colors cursor-pointer"
                           title="Move Down"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => handleRemoveItem(item.id)}
-                          className="p-1.5 rounded-lg hover:bg-red-500/20 text-neutral-400 hover:text-red-400 transition-colors"
+                          onClick={() => setPendingDeleteItem(item)}
+                          className="p-1.5 rounded-lg hover:bg-red-500/20 text-neutral-400 hover:text-red-400 transition-colors cursor-pointer"
                           title="Remove from playlist"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -788,6 +850,22 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
       </section>
 
       {/* Modals */}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteItem)}
+        title="Remove Song from Playlist?"
+        itemName={pendingDeleteItem?.title}
+        description={`Remove "${pendingDeleteItem?.title || 'this song'}" from "${playlist.name}"?`}
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Delete"
+        onCancel={() => setPendingDeleteItem(null)}
+        onConfirm={() => {
+          if (pendingDeleteItem) {
+            handleRemoveItem(pendingDeleteItem.id);
+          }
+          setPendingDeleteItem(null);
+        }}
+      />
+
       {showDeleteConfirm && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
           <div className="relative w-full max-w-md glass-panel p-6 rounded-3xl border border-red-500/40 bg-gradient-to-b from-[#1c0d16]/98 to-[#0a070c]/98 shadow-[0_25px_70px_rgba(0,0,0,0.9)] space-y-4">
@@ -796,9 +874,9 @@ export default function PlaylistDetailPage({ params }: { params: Promise<{ id: s
                 <Trash2 className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h4 className="text-base font-bold text-white">Permanently delete "{playlist.name}"?</h4>
+                <h4 className="text-base font-bold text-white">Delete &ldquo;{playlist.name}&rdquo;?</h4>
                 <p className="text-xs text-neutral-300 leading-relaxed">
-                  This playlist will be permanently deleted and removed from your Library and member catalogs.
+                  This playlist will be removed from your Library and member catalogs. You can recover it anytime within <strong className="text-emerald-300">30 days</strong> from Library → Recently Deleted.
                 </p>
               </div>
             </div>

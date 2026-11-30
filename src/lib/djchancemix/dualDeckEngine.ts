@@ -21,13 +21,17 @@
  */
 
 import {
+  computeEchoDelaySec,
   CrossfadeCurve,
+  DeckEchoState,
   DeckId,
   DeckScratchSnapshot,
   DeckSnapshot,
+  DEFAULT_DECK_ECHO_STATE,
   DEFAULT_MIX_CONFIGURATION,
   DEFAULT_SCRATCH_SETTINGS,
   DJTrackSource,
+  EchoBeatDivision,
   MixConfiguration,
   MixerEngineSnapshot,
   MixMode,
@@ -92,6 +96,14 @@ interface DeckChannel {
   bassEqNode: BiquadFilterNode | null;
   xfadeGainNode: GainNode | null;
   trimGainNode: GainNode | null;
+  // Per-Deck Post-Fader Beat-Synced Echo FX Nodes
+  echoSendGainNode: GainNode | null;
+  echoDelayNode: DelayNode | null;
+  echoFilterNode: BiquadFilterNode | null;
+  echoFeedbackGainNode: GainNode | null;
+  echoReturnGainNode: GainNode | null;
+  echo: DeckEchoState;
+  echoOutTimer: ReturnType<typeof setTimeout> | null;
   track: DJTrackSource | null;
   analysis: TrackAudioAnalysis | null;
   status: DeckSnapshot['status'];
@@ -212,11 +224,54 @@ export class DualDeckMixerEngine {
   private onRequestNextTrack?: (currentActiveTrackId?: string) => DJTrackSource | null;
   private onTrackAdvanced?: (newActiveTrack: DJTrackSource) => void;
   private onBeforePlayExternalPause?: () => void;
+  private userPaused = true;
+  private visibilityCleanup: (() => void) | null = null;
 
   constructor() {
     this.decks = {
       A: this.createDeckChannel('A'),
       B: this.createDeckChannel('B'),
+    };
+    this.bindBackgroundContinuityGuards();
+  }
+
+  /**
+   * Keeps DJChanceMix playlists & active audio continuously playing when iPhone, iPad,
+   * or Android devices turn off / lock the screen or switch apps.
+   */
+  private bindBackgroundContinuityGuards() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const keepAudioAlive = () => {
+      if (this.userPaused) return;
+      const active = this.decks[this.activeDeckId];
+      if (!active.track || active.audio.ended || active.scratchActive) return;
+
+      if (this.audioCtx && this.audioCtx.state !== 'running') {
+        void this.audioCtx.resume().catch(() => { });
+      }
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'playing';
+        } catch { }
+      }
+      if (active.audio.paused) {
+        void active.audio.play().catch(() => { });
+      }
+      if (this.transitionPhase === 'mixing') {
+        const next = this.decks[this.getNextDeckId()];
+        if (next.track && next.audio.paused && !next.audio.ended) {
+          void next.audio.play().catch(() => { });
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', keepAudioAlive);
+    window.addEventListener('pageshow', keepAudioAlive);
+    window.addEventListener('pagehide', keepAudioAlive);
+    this.visibilityCleanup = () => {
+      document.removeEventListener('visibilitychange', keepAudioAlive);
+      window.removeEventListener('pageshow', keepAudioAlive);
+      window.removeEventListener('pagehide', keepAudioAlive);
     };
   }
 
@@ -227,16 +282,45 @@ export class DualDeckMixerEngine {
       audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
       (audio as any).playsInline = true;
+      audio.setAttribute('playsinline', 'true');
+      audio.setAttribute('webkit-playsinline', 'true');
+      audio.setAttribute('x-webkit-airplay', 'allow');
       setPreservesPitch(audio, true);
       audio.addEventListener('ended', () => this.handleDeckEnded(id));
       audio.addEventListener('error', () => this.handleDeckError(id));
+      audio.addEventListener('pause', () => {
+        // Screen-lock / background continuity guard: if OS paused the active deck while screen turned off
+        // and user did NOT press Pause, immediately resume so playlists never stop with screen off.
+        if (
+          id === this.activeDeckId &&
+          !this.userPaused &&
+          !audio.ended &&
+          audio.src &&
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          !this.decks[id]?.scratchActive &&
+          this.transitionPhase !== 'mixing'
+        ) {
+          if (this.audioCtx && this.audioCtx.state !== 'running') {
+            void this.audioCtx.resume().catch(() => { });
+          }
+          void audio.play().catch(() => { });
+        }
+      });
       audio.addEventListener('timeupdate', () => {
         if (id === this.activeDeckId) {
-          this.checkAutoTransitionTrigger();
+          // When screen is off (document.hidden), mobile browsers throttle setInterval;
+          // drive active crossfades directly from native audio timeupdate events!
+          if (typeof document !== 'undefined' && document.hidden && this.transitionPhase === 'mixing') {
+            this.onTick();
+          } else {
+            this.checkAutoTransitionTrigger();
+          }
         }
       });
       audio.addEventListener('loadedmetadata', () => {
         if (id === this.activeDeckId || id === this.getNextDeckId()) {
+          this.syncDeckEchoDSP(this.decks[id]);
           this.recomputeTransitionPlan();
           this.emit();
         }
@@ -252,6 +336,13 @@ export class DualDeckMixerEngine {
       bassEqNode: null,
       xfadeGainNode: null,
       trimGainNode: null,
+      echoSendGainNode: null,
+      echoDelayNode: null,
+      echoFilterNode: null,
+      echoFeedbackGainNode: null,
+      echoReturnGainNode: null,
+      echo: { ...DEFAULT_DECK_ECHO_STATE },
+      echoOutTimer: null,
       track: null,
       analysis: null,
       status: 'empty',
@@ -360,6 +451,17 @@ export class DualDeckMixerEngine {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return false;
       this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
+      // Auto-resume AudioContext if iOS/Android briefly interrupts it when locking the screen
+      this.audioCtx.onstatechange = () => {
+        if (
+          !this.userPaused &&
+          this.audioCtx &&
+          this.audioCtx.state !== 'running' &&
+          this.audioCtx.state !== 'closed'
+        ) {
+          void this.audioCtx.resume().catch(() => { });
+        }
+      };
 
       this.masterGainNode = this.audioCtx.createGain();
       this.masterGainNode.gain.value = this.isMuted ? 0 : this.masterVolume;
@@ -407,6 +509,31 @@ export class DualDeckMixerEngine {
         ch.bassEqNode.connect(ch.trimGainNode);
         ch.trimGainNode.connect(ch.xfadeGainNode);
         ch.xfadeGainNode.connect(this.masterGainNode);
+
+        // Per-Deck Post-Fader Beat-Synced Echo Delay Network (Deck A & Deck B independent)
+        ch.echoSendGainNode = this.audioCtx.createGain();
+        ch.echoSendGainNode.gain.value = ch.echo.enabled ? ch.echo.wet : 0;
+        ch.echoDelayNode = this.audioCtx.createDelay(2.0);
+        ch.echoDelayNode.delayTime.value = computeEchoDelaySec(
+          ch.analysis?.bpm || ch.track?.bpm || 120,
+          ch.echo.beatDivision
+        );
+        ch.echoFilterNode = this.audioCtx.createBiquadFilter();
+        ch.echoFilterNode.type = 'lowpass';
+        ch.echoFilterNode.frequency.value = 2800;
+        ch.echoFilterNode.Q.value = 0.85;
+        ch.echoFeedbackGainNode = this.audioCtx.createGain();
+        ch.echoFeedbackGainNode.gain.value = Math.min(0.85, Math.max(0, ch.echo.feedback));
+        ch.echoReturnGainNode = this.audioCtx.createGain();
+        ch.echoReturnGainNode.gain.value = 1;
+
+        ch.xfadeGainNode.connect(ch.echoSendGainNode);
+        ch.echoSendGainNode.connect(ch.echoDelayNode);
+        ch.echoDelayNode.connect(ch.echoFilterNode);
+        ch.echoFilterNode.connect(ch.echoFeedbackGainNode);
+        ch.echoFeedbackGainNode.connect(ch.echoDelayNode);
+        ch.echoFilterNode.connect(ch.echoReturnGainNode);
+        ch.echoReturnGainNode.connect(this.masterGainNode);
 
         // Attach real-time bidirectional AudioWorklet Scratch node directly into the same deck channel strip!
         const scratchNode = new DeckScratchProcessorNode(
@@ -1427,6 +1554,7 @@ export class DualDeckMixerEngine {
   }
 
   public async playTrack(track: DJTrackSource, upcomingTrack?: DJTrackSource | null): Promise<void> {
+    this.userPaused = false;
     this.unlockDecksInUserGesture();
     const deckId = this.activeDeckId;
     await this.loadTrackOnDeck(deckId, track, { autoplay: true });
@@ -2082,6 +2210,7 @@ export class DualDeckMixerEngine {
     }
 
     if (!active.audio.paused) {
+      this.userPaused = true;
       active.audio.pause();
       active.status = 'paused';
       if (this.transitionPhase === 'mixing') {
@@ -2090,6 +2219,7 @@ export class DualDeckMixerEngine {
       }
       this.stopSchedulerLoop();
     } else {
+      this.userPaused = false;
       this.onBeforePlayExternalPause?.();
       await active.audio.play();
       active.autoplayUnlocked = true;
@@ -2109,6 +2239,7 @@ export class DualDeckMixerEngine {
   }
 
   public pauseAll(): void {
+    this.userPaused = true;
     for (const id of ['A', 'B'] as DeckId[]) {
       const ch = this.decks[id];
       if (ch.scratchActive) {
@@ -2152,7 +2283,127 @@ export class DualDeckMixerEngine {
     const clamped = Math.max(1 - maxDelta, Math.min(1 + maxDelta, rate));
     setPreservesPitch(ch.audio, !this.config.allowPitchShift);
     ch.audio.playbackRate = Math.round(clamped * 1000) / 1000;
+    this.syncDeckEchoDSP(ch);
     this.emit();
+  }
+
+  // ── Per-Deck Beat-Synced Echo FX Controls ────────────────────────────
+
+  private syncDeckEchoDSP(ch: DeckChannel, overrideSendGain?: number) {
+    const baseBpm = ch.analysis?.bpm || ch.track?.bpm || 120;
+    const rate = Number.isFinite(ch.audio?.playbackRate) ? Math.abs(ch.audio.playbackRate) : 1;
+    const delaySec = computeEchoDelaySec(baseBpm * (rate || 1), ch.echo.beatDivision);
+    ch.echo.delayMs = Math.round(delaySec * 1000);
+    ch.echo.wet = Math.max(0, Math.min(1, ch.echo.wet));
+    ch.echo.feedback = Math.max(0.08, Math.min(0.85, ch.echo.feedback));
+
+    if (!this.webAudioActive || !this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    if (ch.echoDelayNode) {
+      ch.echoDelayNode.delayTime.setTargetAtTime(delaySec, now, 0.03);
+    }
+    if (ch.echoFeedbackGainNode) {
+      ch.echoFeedbackGainNode.gain.setTargetAtTime(ch.echo.feedback, now, 0.025);
+    }
+    if (ch.echoSendGainNode) {
+      const targetSend =
+        overrideSendGain !== undefined
+          ? overrideSendGain
+          : ch.echo.enabled
+            ? ch.echo.wet
+            : 0;
+      ch.echoSendGainNode.gain.setTargetAtTime(targetSend, now, 0.02);
+    }
+  }
+
+  public setDeckEchoEnabled(deckId: DeckId, enabled: boolean) {
+    const ch = this.decks[deckId];
+    this.ensureWebAudioGraph();
+    if (ch.echoOutTimer) {
+      clearTimeout(ch.echoOutTimer);
+      ch.echoOutTimer = null;
+    }
+    ch.echo.enabled = enabled;
+    ch.echo.echoOutActive = false;
+    this.syncDeckEchoDSP(ch);
+    this.emit();
+  }
+
+  public setDeckEchoOptions(
+    deckId: DeckId,
+    partial: Partial<Pick<DeckEchoState, 'beatDivision' | 'wet' | 'feedback'>>
+  ) {
+    const ch = this.decks[deckId];
+    this.ensureWebAudioGraph();
+    if (partial.beatDivision) ch.echo.beatDivision = partial.beatDivision;
+    if (partial.wet !== undefined) ch.echo.wet = Math.max(0, Math.min(1, partial.wet));
+    if (partial.feedback !== undefined) {
+      ch.echo.feedback = Math.max(0.08, Math.min(0.85, partial.feedback));
+    }
+    this.syncDeckEchoDSP(ch);
+    this.emit();
+  }
+
+  /**
+   * Pro DJ 1-Tap Post-Fader Echo Out:
+   * Feeds a crisp beat-synced slice into the deck's delay line, then pauses the dry deck so
+   * warm club echoes ring out over the room / opposing turntable!
+   */
+  public triggerDeckEchoOut(deckId: DeckId): { ok: boolean; message: string } {
+    const ch = this.decks[deckId];
+    if (!ch.track) return { ok: false, message: `Load a track on Deck ${deckId} first.` };
+    this.ensureWebAudioGraph();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+
+    if (ch.echoOutTimer) {
+      clearTimeout(ch.echoOutTimer);
+      ch.echoOutTimer = null;
+    }
+
+    // If Echo Out is already active, cancel cleanly and restore deck echo to ready
+    if (ch.echo.echoOutActive) {
+      ch.echo.echoOutActive = false;
+      this.syncDeckEchoDSP(ch);
+      this.emit();
+      return { ok: true, message: `Deck ${deckId} Echo Out cleared.` };
+    }
+
+    ch.echo.enabled = true;
+    ch.echo.echoOutActive = true;
+    if (ch.echo.wet < 0.65) ch.echo.wet = 0.7;
+    if (ch.echo.feedback < 0.62) ch.echo.feedback = 0.68;
+    // Feed active audio into the delay line immediately
+    this.syncDeckEchoDSP(ch, ch.echo.wet);
+    this.emit();
+
+    // After capturing 160ms of audio into the delay tail, mute/pause dry source so echoes ring out cleanly!
+    ch.echoOutTimer = setTimeout(() => {
+      if (ch.scratchActive) {
+        ch.scratchNode?.disengage();
+        ch.scratchActive = false;
+      }
+      if (!ch.audio.paused) {
+        ch.audio.pause();
+        ch.status = 'paused';
+      }
+      // Close send smoothly so ONLY existing feedback echoes decay naturally
+      this.syncDeckEchoDSP(ch, 0);
+      this.emit();
+
+      ch.echoOutTimer = setTimeout(() => {
+        ch.echo.echoOutActive = false;
+        this.syncDeckEchoDSP(ch);
+        this.emit();
+        ch.echoOutTimer = null;
+      }, 3000);
+    }, 160);
+
+    return {
+      ok: true,
+      message: `Deck ${deckId} Echo Out (${ch.echo.beatDivision} · ${ch.echo.delayMs}ms) ringing out!`,
+    };
   }
 
   public setDeckVolume(deckId: DeckId, volume: number) {
@@ -2322,6 +2573,15 @@ export class DualDeckMixerEngine {
         bassEqDb: ch.bassEqDb,
         error: ch.error,
         scratch,
+        echo: {
+          ...ch.echo,
+          delayMs: Math.round(
+            computeEchoDelaySec(
+              (baseBpm || 120) * Math.abs(rate || 1),
+              ch.echo.beatDivision
+            ) * 1000
+          ),
+        },
       };
     };
 

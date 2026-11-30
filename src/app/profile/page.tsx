@@ -1490,6 +1490,28 @@ export default function ProfilePage() {
                 <span>{profile.defaultPlaylistVisibility === 'public' ? 'Public' : 'Private'}</span>
               </button>
             </div>
+
+            {/* 4. 30-Day Account Recovery Vault Shortcut */}
+            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-400/25 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
+                  <RotateCcw className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">30-Day Account Recovery Vault</p>
+                  <p className="text-[11px] text-neutral-300">
+                    All playlists, songs, media, comments, and history you delete are held per-account for 30 days for 1-click restoration.
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/library?tab=recovery"
+                className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-black transition-all shrink-0 flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Open Vault</span>
+              </Link>
+            </div>
           </div>
         </div>
 

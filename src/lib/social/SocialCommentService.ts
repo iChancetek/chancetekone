@@ -599,6 +599,36 @@ class SocialCommentServiceClass {
   }
 
   /**
+   * Restore a deleted comment from the 30-day Account Recovery Vault
+   */
+  public restoreComment(comment: Comment): boolean {
+    if (!comment || !comment.id || !comment.contentId) return false;
+    const alreadyExists = this.comments.some((c) => c.id === comment.id);
+    if (!alreadyExists) {
+      if (comment.parentCommentId) {
+        const parentIdx = this.comments.findIndex((c) => c.id === comment.parentCommentId);
+        if (parentIdx >= 0) {
+          const parent = this.comments[parentIdx];
+          const replies = [...(parent.replies || []), comment];
+          this.comments[parentIdx] = {
+            ...parent,
+            replies,
+            replyCount: replies.length,
+          };
+        } else {
+          this.comments.unshift(comment);
+        }
+      } else {
+        this.comments.unshift(comment);
+      }
+      this.persistComments();
+      this.broadcastUpdate();
+      this.notify(comment.contentId);
+    }
+    return true;
+  }
+
+  /**
    * Permanently purge all comments and threads across the platform (Administrator only)
    */
   public removeAllComments(isAdmin = false): boolean {

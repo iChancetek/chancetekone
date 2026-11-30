@@ -2,6 +2,7 @@ import { Audiobook, Video, PodcastEpisode } from '@/types/media';
 import { MOCK_AUDIOBOOKS, MOCK_VIDEOS } from '@/lib/mockData';
 import { AuditLogger } from '@/lib/admin/AuditLogger';
 import { EngagementMetricsService } from '@/lib/analytics/EngagementMetricsService';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
 import { CloudCatalogClient } from '@/lib/catalog/CloudCatalogClient';
 import { ChangeTracker, mergeWithRemote } from '@/lib/catalog/catalogMerge';
 import {
@@ -393,6 +394,19 @@ class MediaCatalogServiceClass {
     }
     this.persist();
 
+    try {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: adminActor?.id,
+        email: adminActor?.email,
+        kind: 'audiobook',
+        itemId: item.id,
+        title: item.title,
+        subtitle: item.author ? `By ${item.author}` : 'Audiobook',
+        coverUrl: item.coverUrl,
+        payload: item,
+      });
+    } catch {}
+
     AuditLogger.logAction({
       adminId: adminActor?.id || 'usr-admin',
       adminName: adminActor?.name || adminActor?.email || 'Platform Administrator',
@@ -475,6 +489,19 @@ class MediaCatalogServiceClass {
       this.removedVideoIds.push(titleKey);
     }
     this.persist();
+
+    try {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: adminActor?.id,
+        email: adminActor?.email,
+        kind: 'video',
+        itemId: item.id,
+        title: item.title,
+        subtitle: item.artistName || item.category || '4K Video',
+        coverUrl: item.thumbnailUrl,
+        payload: item,
+      });
+    } catch {}
 
     AuditLogger.logAction({
       adminId: adminActor?.id || 'usr-admin',
@@ -565,6 +592,19 @@ class MediaCatalogServiceClass {
       this.removedPodcastIds.push(titleKey);
     }
     this.persist();
+
+    try {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: adminActor?.id,
+        email: adminActor?.email,
+        kind: 'podcast',
+        itemId: item.id,
+        title: item.title,
+        subtitle: item.showTitle || item.host || 'Podcast Episode',
+        coverUrl: item.coverUrl,
+        payload: item,
+      });
+    } catch {}
 
     AuditLogger.logAction({
       adminId: adminActor?.id || 'usr-admin',

@@ -7,6 +7,7 @@ import { AnalyticsEngine } from '@/lib/analytics/AnalyticsEngine';
 import { FavoritesService } from '@/lib/favorites/FavoritesService';
 import { EngagementMetricsService } from '@/lib/analytics/EngagementMetricsService';
 import { AuditLogger } from '@/lib/admin/AuditLogger';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase/client';
 
@@ -1143,6 +1144,20 @@ export class PlaylistService {
     }
     this.persistRecoveryVault(vault);
 
+    // Archive into the owner's Per-Account 30-Day Recovery Vault
+    try {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: playlist.ownerId || userId,
+        email: playlist.ownerEmail || userEmail,
+        kind: 'playlist',
+        itemId: playlist.id,
+        title: playlist.name,
+        subtitle: `${playlist.itemCount || playlist.items.length} songs · ${playlist.visibility}`,
+        coverUrl: playlist.coverUrl,
+        payload: { ...playlist, isDeleted: false },
+      });
+    } catch {}
+
     // Audit logging
     try {
       AuditLogger.logAction({
@@ -1216,6 +1231,46 @@ export class PlaylistService {
     } catch { }
 
     return { success: true, playlist: restoredPlaylist };
+  }
+
+  /**
+   * Restores a deleted playlist from a member's 30-Day Account Recovery Vault.
+   */
+  public static restorePlaylistFromAccountVault(
+    playlistData: Playlist,
+    userId: string,
+    userEmail?: string
+  ): { success: boolean; playlist?: Playlist; error?: string } {
+    if (!playlistData || !playlistData.id) {
+      return { success: false, error: 'Invalid playlist recovery record.' };
+    }
+    const raw = this.getRawAll();
+    const rawIdx = raw.findIndex((p) => p.id === playlistData.id);
+    const restored: Playlist = {
+      ...playlistData,
+      isDeleted: false,
+      ownerId: playlistData.ownerId || userId,
+      ownerEmail: playlistData.ownerEmail || userEmail,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (rawIdx >= 0) {
+      raw[rawIdx] = restored;
+    } else {
+      raw.unshift(restored);
+    }
+
+    this.saveRaw(raw);
+    void this.pushPlaylistToServer(restored);
+
+    // Clean out admin vault entry if one also exists for this playlist
+    const vault = this.loadRecoveryVault();
+    const nextVault = vault.filter((r) => r.originalPlaylistId !== playlistData.id);
+    if (nextVault.length !== vault.length) {
+      this.persistRecoveryVault(nextVault);
+    }
+
+    return { success: true, playlist: restored };
   }
 
   public static permanentlyPurgePlaylist(
@@ -1318,6 +1373,7 @@ export class PlaylistService {
     const itemIdx = playlist.items.findIndex((it) => it.id === itemId);
     if (itemIdx === -1) return { success: false, error: 'Item not found in playlist.' };
 
+    const removedItem = { ...playlist.items[itemIdx] };
     playlist.items.splice(itemIdx, 1);
     // Reindex positions
     playlist.items.forEach((it, i) => {
@@ -1334,6 +1390,23 @@ export class PlaylistService {
     all[idx] = playlist;
     this.saveAll(all);
     void this.pushPlaylistToServer(playlist);
+
+    // Archive removed song into the owner's Per-Account 30-Day Recovery Vault
+    try {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: playlist.ownerId || userId,
+        email: playlist.ownerEmail || userEmail,
+        kind: 'playlist-song',
+        itemId: removedItem.id,
+        title: removedItem.title,
+        subtitle: `${removedItem.artistName || 'Unknown Artist'} · Removed from "${playlist.name}"`,
+        coverUrl: removedItem.coverUrl,
+        payload: removedItem,
+        parentId: playlist.id,
+        parentName: playlist.name,
+      });
+    } catch {}
+
     return { success: true };
   }
 

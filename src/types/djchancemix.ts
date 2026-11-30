@@ -290,6 +290,49 @@ export interface DeckScratchSnapshot {
   cuePointSec: number;
 }
 
+export type EchoBeatDivision = '1/8' | '1/4' | '1/2' | '3/4' | '1/1';
+
+export interface DeckEchoState {
+  enabled: boolean;
+  /** Tempo-locked beat division relative to deck BPM */
+  beatDivision: EchoBeatDivision;
+  /** Active delay spacing in milliseconds (clamped 60ms..1900ms) */
+  delayMs: number;
+  /** Echo wet send level (0..1) */
+  wet: number;
+  /** Echo repeat decay / feedback (0.1..0.85) */
+  feedback: number;
+  /** True while 1-tap Post-Fader Echo Out is active */
+  echoOutActive: boolean;
+}
+
+export const DEFAULT_DECK_ECHO_STATE: DeckEchoState = {
+  enabled: false,
+  beatDivision: '3/4',
+  delayMs: 375,
+  wet: 0.45,
+  feedback: 0.52,
+  echoOutActive: false,
+};
+
+export const ECHO_BEAT_DIVISIONS: EchoBeatDivision[] = ['1/8', '1/4', '1/2', '3/4', '1/1'];
+
+export function computeEchoDelaySec(bpm: number | null | undefined, division: EchoBeatDivision): number {
+  const safeBpm = bpm && Number.isFinite(bpm) && bpm >= 40 && bpm <= 240 ? bpm : 120;
+  const beatSec = 60 / safeBpm;
+  const mult =
+    division === '1/8'
+      ? 0.125
+      : division === '1/4'
+        ? 0.25
+        : division === '1/2'
+          ? 0.5
+          : division === '3/4'
+            ? 0.75
+            : 1.0;
+  return Math.max(0.06, Math.min(1.9, Math.round(beatSec * mult * 1000) / 1000));
+}
+
 export interface DJTrackSource {
   id: string;
   title: string;
@@ -319,6 +362,7 @@ export interface DeckSnapshot {
   bassEqDb: number;
   error?: string | null;
   scratch: DeckScratchSnapshot;
+  echo: DeckEchoState;
 }
 
 export type TransitionPhase = 'idle' | 'preparing' | 'armed' | 'mixing' | 'completing';

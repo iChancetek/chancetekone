@@ -235,6 +235,24 @@ class HistoryServiceClass {
     }
   }
 
+  public restoreHistoryEntries(userId: string, entries: HistoryEntry[]): void {
+    if (typeof window === 'undefined' || !userId || !Array.isArray(entries) || entries.length === 0) return;
+    try {
+      const key = userId.trim();
+      const existing = this.getHistory(key);
+      const seen = new Set(existing.map((e) => e.id));
+      const merged = [...existing, ...entries.filter((e) => e && !seen.has(e.id))]
+        .sort((a, b) => Date.parse(b.playedAt || '') - Date.parse(a.playedAt || ''))
+        .slice(0, MAX_ENTRIES);
+      this.memoryStore.set(key, merged);
+      this.mergedCache.clear();
+      this.persistWithQuotaFallback(this.getStorageKey(key), merged);
+      this.notify(key, merged);
+    } catch (e) {
+      console.warn('Failed to restore history entries:', e);
+    }
+  }
+
   public subscribe(userId: string, callback: (history: HistoryEntry[]) => void): () => void {
     if (!this.listeners.has(userId)) {
       this.listeners.set(userId, new Set());

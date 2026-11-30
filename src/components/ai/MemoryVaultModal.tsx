@@ -18,6 +18,9 @@ import {
 } from 'lucide-react';
 import { LongTermMemory, ShortTermMemory, MemoryFact, TasteProfile } from '@/types/memory';
 import { MemoryManager } from '@/lib/agents/memory';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
+import { useAuth } from '@/lib/auth/AuthContext';
 
 interface MemoryVaultModalProps {
   isOpen: boolean;
@@ -34,12 +37,17 @@ export const MemoryVaultModal: React.FC<MemoryVaultModalProps> = ({
   shortTermMemory,
   onMemoryUpdated,
 }) => {
+  const { profile, user } = useAuth();
   const [activeTab, setActiveTab] = useState<'ltm' | 'stm' | 'dna'>('ltm');
   const [newFactInput, setNewFactInput] = useState('');
   const [newFactCategory, setNewFactCategory] = useState<MemoryFact['category']>('preference');
   const [isAddingFact, setIsAddingFact] = useState(false);
+  const [pendingDeleteFact, setPendingDeleteFact] = useState<MemoryFact | null>(null);
+  const [confirmResetLtm, setConfirmResetLtm] = useState(false);
 
   if (!isOpen) return null;
+
+  const accountEmail = (profile?.email || user?.email) || undefined;
 
   const handleAddFact = (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,9 +61,27 @@ export const MemoryVaultModal: React.FC<MemoryVaultModalProps> = ({
   };
 
   const handleDeleteFact = (factId: string) => {
-    MemoryManager.removeFact(factId, longTermMemory.userId);
+    const found = longTermMemory.explicitFacts.find((f) => f.id === factId);
+    if (found) {
+      setPendingDeleteFact(found);
+    }
+  };
+
+  const executeConfirmedDeleteFact = () => {
+    if (!pendingDeleteFact) return;
+    AccountRecoveryService.archiveDeletedItem({
+      userId: longTermMemory.userId,
+      email: accountEmail,
+      kind: 'memory',
+      itemId: pendingDeleteFact.id,
+      title: pendingDeleteFact.fact,
+      subtitle: `AI Memory (${pendingDeleteFact.category})`,
+      payload: pendingDeleteFact,
+    });
+    MemoryManager.removeFact(pendingDeleteFact.id, longTermMemory.userId);
     const updatedLtm = MemoryManager.getLongTermMemory(longTermMemory.userId);
     onMemoryUpdated(updatedLtm, shortTermMemory);
+    setPendingDeleteFact(null);
   };
 
   const handleClearSession = () => {
@@ -64,10 +90,24 @@ export const MemoryVaultModal: React.FC<MemoryVaultModalProps> = ({
   };
 
   const handleResetLTM = () => {
-    if (confirm('Reset your ChanceTEK One AI Long-Term Memory and taste DNA back to defaults?')) {
-      const resetLtm = MemoryManager.resetLongTermMemory(longTermMemory.userId, longTermMemory.userName);
-      onMemoryUpdated(resetLtm, shortTermMemory);
-    }
+    setConfirmResetLtm(true);
+  };
+
+  const executeConfirmedResetLtm = () => {
+    longTermMemory.explicitFacts.forEach((f) => {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: longTermMemory.userId,
+        email: accountEmail,
+        kind: 'memory',
+        itemId: f.id,
+        title: f.fact,
+        subtitle: `AI Memory (${f.category}) · Saved before reset`,
+        payload: f,
+      });
+    });
+    const resetLtm = MemoryManager.resetLongTermMemory(longTermMemory.userId, longTermMemory.userName);
+    onMemoryUpdated(resetLtm, shortTermMemory);
+    setConfirmResetLtm(false);
   };
 
   return (
@@ -396,6 +436,27 @@ export const MemoryVaultModal: React.FC<MemoryVaultModalProps> = ({
           </button>
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteFact)}
+        title="Delete Remembered AI Fact?"
+        itemName={pendingDeleteFact?.fact}
+        description="Remove this remembered fact from your ChanceTEK One AI Memory?"
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Delete"
+        onCancel={() => setPendingDeleteFact(null)}
+        onConfirm={executeConfirmedDeleteFact}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={confirmResetLtm}
+        title="Reset AI Long-Term Memory?"
+        description="Reset your ChanceTEK One AI Long-Term Memory and taste DNA back to defaults? Any remembered facts will be archived for 30 days in your Account Recovery Vault."
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Reset"
+        onCancel={() => setConfirmResetLtm(false)}
+        onConfirm={executeConfirmedResetLtm}
+      />
     </div>
   );
 };

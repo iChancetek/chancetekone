@@ -779,9 +779,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
-  // Background & Screen-Switch Audio Continuity Guard (keeps music playing when switching apps/screens)
+  // Background & Screen-Off Audio Continuity Guard
+  // Guarantees music & playlists continue playing seamlessly when the phone/tablet screen turns off or locks.
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
     const ensureContinuousPlayback = () => {
       const audio = audioRef.current;
       if (!audio || userPausedRef.current || !audio.src || audio.ended) return;
@@ -792,13 +794,24 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (audio.paused && isPlayingRef.current) {
         audio.play().catch(() => {});
+        // Secondary mobile Safari/Android screen-lock tick retry
+        if (resumeTimer) clearTimeout(resumeTimer);
+        resumeTimer = setTimeout(() => {
+          const a = audioRef.current;
+          if (a && !userPausedRef.current && isPlayingRef.current && a.paused && !a.ended && a.src) {
+            a.play().catch(() => {});
+          }
+        }, 350);
       }
     };
     document.addEventListener('visibilitychange', ensureContinuousPlayback);
     window.addEventListener('pageshow', ensureContinuousPlayback);
+    window.addEventListener('pagehide', ensureContinuousPlayback);
     return () => {
+      if (resumeTimer) clearTimeout(resumeTimer);
       document.removeEventListener('visibilitychange', ensureContinuousPlayback);
       window.removeEventListener('pageshow', ensureContinuousPlayback);
+      window.removeEventListener('pagehide', ensureContinuousPlayback);
     };
   }, []);
 
@@ -851,7 +864,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } catch {}
   }, [isPlaying]);
 
-  // MediaSession API Integration: Lock-Screen & Headphone Action Handlers (Registered once with stable refs)
+  // MediaSession API Integration: Lock-Screen & Headphone Action Handlers
+  // CRITICAL iOS Safari / iPadOS / Android rule:
+  // Registering `seekbackward`/`seekforward` replaces Previous (⏮) and Next (⏭) buttons on iOS lock screens!
+  // Therefore for Music & Playlists we explicitly clear `seekbackward`/`seekforward` to `null` so Back & Forward
+  // track buttons ALWAYS appear on locked iPhones, iPads, and Android phones/tablets.
+  const isAudiobookActive = Boolean(currentAudiobook);
   useEffect(() => {
     if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
 
@@ -863,8 +881,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     setActionHandler('play', () => {
       userPausedRef.current = false;
-      if (audioRef.current && !isPlayingRef.current) {
-        audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      if (audioRef.current && audioRef.current.paused) {
+        audioRef.current
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            try {
+              navigator.mediaSession.playbackState = 'playing';
+            } catch {}
+          })
+          .catch(() => {});
       }
     });
 
@@ -873,6 +899,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (audioRef.current) {
         audioRef.current.pause();
         setIsPlaying(false);
+        try {
+          navigator.mediaSession.playbackState = 'paused';
+        } catch {}
       }
     });
 
@@ -882,14 +911,19 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
         setIsPlaying(false);
+        try {
+          navigator.mediaSession.playbackState = 'none';
+        } catch {}
       }
     });
 
     setActionHandler('previoustrack', () => {
+      userPausedRef.current = false;
       playPrevRef.current?.();
     });
 
     setActionHandler('nexttrack', () => {
+      userPausedRef.current = false;
       playNextRef.current?.();
     });
 
@@ -900,25 +934,30 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     });
 
-    setActionHandler('seekbackward', (details) => {
-      const offset = details.seekOffset || 10;
-      if (audioRef.current) {
-        const newTime = Math.max(0, audioRef.current.currentTime - offset);
-        audioRef.current.currentTime = newTime;
-        setCurrentTime(newTime);
-      }
-    });
+    if (isAudiobookActive) {
+      setActionHandler('seekbackward', (details) => {
+        const offset = details.seekOffset || 15;
+        if (audioRef.current) {
+          const newTime = Math.max(0, audioRef.current.currentTime - offset);
+          audioRef.current.currentTime = newTime;
+          setCurrentTime(newTime);
+        }
+      });
 
-    setActionHandler('seekforward', (details) => {
-      const offset = details.seekOffset || 10;
-      if (audioRef.current) {
-        const maxDuration = audioRef.current.duration || 0;
-        const newTime = Math.min(maxDuration, audioRef.current.currentTime + offset);
-        audioRef.current.currentTime = newTime;
-        setCurrentTime(newTime);
-      }
-    });
-  }, []);
+      setActionHandler('seekforward', (details) => {
+        const offset = details.seekOffset || 15;
+        if (audioRef.current) {
+          const maxDuration = audioRef.current.duration || 0;
+          const newTime = Math.min(maxDuration, audioRef.current.currentTime + offset);
+          audioRef.current.currentTime = newTime;
+          setCurrentTime(newTime);
+        }
+      });
+    } else {
+      setActionHandler('seekbackward', null);
+      setActionHandler('seekforward', null);
+    }
+  }, [isAudiobookActive]);
 
   const handleTrackEnded = () => {
     const track = currentTrackRef.current;
@@ -1243,15 +1282,42 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     if (audio) {
+      userPausedRef.current = false;
       loadedTrackIdRef.current = resolvedTrack.id;
       audio.removeAttribute('crossorigin');
       audio.src = resolvedAudioUrl;
       audio.playbackRate = playbackRate;
       audio.volume = isMuted ? 0 : volume;
+      // Immediately push lock-screen MediaMetadata synchronously (critical when advancing tracks with screen off!)
+      if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          const absCover = toAbsoluteMediaUrl(resolvedTrack.coverUrl);
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: resolvedTrack.title,
+            artist: resolvedTrack.artistName || 'ChanceTEK One',
+            album:
+              resolvedTrack.albumTitle ||
+              (resolvedTrack.genre ? `${resolvedTrack.genre} · ChanceTEK One` : 'ChanceTEK One'),
+            artwork: [
+              { src: absCover, sizes: '96x96' },
+              { src: absCover, sizes: '192x192' },
+              { src: absCover, sizes: '512x512' },
+            ],
+          });
+          navigator.mediaSession.playbackState = 'playing';
+        } catch {}
+      }
       audio
         .play()
         .then(() => {
-          if (isLatestSelection()) setIsPlaying(true);
+          if (isLatestSelection()) {
+            setIsPlaying(true);
+            if (typeof window !== 'undefined' && 'mediaSession' in navigator) {
+              try {
+                navigator.mediaSession.playbackState = 'playing';
+              } catch {}
+            }
+          }
         })
         .catch(async (err) => {
           // A newer selection (or a src change) legitimately aborts this play() — not a failure.
@@ -1724,10 +1790,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const playPrev = useCallback(() => {
     const now = Date.now();
     const timeSinceLastClick = now - lastPrevClickTimeRef.current;
-    // Clicked twice within 2.5 seconds: play previous song from history!
-    const isDoubleClick = lastPrevClickTimeRef.current > 0 && timeSinceLastClick < 2500;
+    const elapsedSec = audioRef.current?.currentTime || 0;
+    // Go directly to previous song if within first 3 seconds OR tapped twice within 3 seconds
+    // (matches native iPhone/iPad/Android lock-screen Back button behavior!)
+    const shouldGoPreviousTrack =
+      elapsedSec <= 3 || (lastPrevClickTimeRef.current > 0 && timeSinceLastClick < 3000);
 
-    if (isDoubleClick) {
+    if (shouldGoPreviousTrack) {
       lastPrevClickTimeRef.current = 0;
       const history = historyQueueRef.current;
       if (history.length > 0) {

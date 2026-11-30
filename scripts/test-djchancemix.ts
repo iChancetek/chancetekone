@@ -28,7 +28,7 @@ import {
   VINYL_NOMINAL_RAD_PER_SEC,
 } from '../src/lib/djchancemix/scratch/vinylPhysics';
 import { buildDiverseStudioMix, toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
-import { DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
+import { computeEchoDelaySec, DEFAULT_SCRATCH_SETTINGS, DJTrackSource, TrackAudioAnalysis } from '../src/types/djchancemix';
 
 const SR = 22050;
 
@@ -475,6 +475,17 @@ async function runTests() {
     assert.ok(proxied.startsWith('/api/djchancemix/stream?url='), `Expected same-origin stream proxy, got ${proxied}`);
     assert.equal(toCorsSafeDJAudioUrl('/audio/uploads/test.mp3'), '/audio/uploads/test.mp3');
     assert.equal(toCorsSafeDJAudioUrl('blob:https://chancetekone.us/123'), 'blob:https://chancetekone.us/123');
+  });
+
+  await check('Per-deck beat-synced Echo computes exact tempo-locked delay spacing across 1/8..1/1 divisions', () => {
+    // At 120 BPM, 1 beat = 0.500s -> 1/8=63ms, 1/4=125ms, 1/2=250ms, 3/4=375ms, 1/1=500ms
+    assert.equal(computeEchoDelaySec(120, '1/8'), 0.063);
+    assert.equal(computeEchoDelaySec(120, '1/4'), 0.125);
+    assert.equal(computeEchoDelaySec(120, '1/2'), 0.25);
+    assert.equal(computeEchoDelaySec(120, '3/4'), 0.375);
+    assert.equal(computeEchoDelaySec(120, '1/1'), 0.5);
+    // Clamps safely for extreme BPMs
+    assert.ok(computeEchoDelaySec(30, '1/1') <= 1.9 && computeEchoDelaySec(30, '1/1') >= 0.06);
   });
 
   console.log(`\nALL ${passed} DJChanceMix DSP & Transition Intelligence Tests PASSED!\n`);

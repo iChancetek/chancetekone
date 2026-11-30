@@ -17,6 +17,7 @@ import { MOCK_TRACKS, MOCK_ALBUMS } from '@/lib/mockData';
 import { AnalyticsEngine } from '@/lib/analytics/AnalyticsEngine';
 import { AuditLogger } from '@/lib/admin/AuditLogger';
 import { MusicRecoveryService } from '@/lib/music/MusicRecoveryService';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
 import { AdminRole } from '@/types/admin';
 import { AudioStorageService } from '@/lib/audio/AudioStorageService';
 import { optimizeCoverArtDataUrl } from '@/lib/audio/id3Parser';
@@ -3221,6 +3222,22 @@ class MusicCatalogServiceClass {
         folderName: track.albumTitle,
         reason,
       });
+      // Also archive into the deleting account's 30-day Account Recovery Vault
+      try {
+        const actorEmail =
+          (admin as any)?.email ||
+          (admin?.name && admin.name.includes('@') ? admin.name : undefined);
+        AccountRecoveryService.archiveDeletedItem({
+          userId: admin?.id,
+          email: actorEmail,
+          kind: 'track',
+          itemId: track.id,
+          title: track.title,
+          subtitle: `${track.artistName || 'Unknown Artist'}${track.albumTitle ? ` · ${track.albumTitle}` : ''}`,
+          coverUrl: track.coverUrl,
+          payload: track,
+        });
+      } catch {}
     }
 
     this.pushLocalChanges();

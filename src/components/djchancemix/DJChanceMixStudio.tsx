@@ -31,6 +31,7 @@ import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { PlaylistService } from '@/lib/playlist/PlaylistService';
 import { Playlist } from '@/types/playlist';
 import {
+  DeckEchoState,
   DeckId,
   DEFAULT_MIX_CONFIGURATION,
   DJTrackSource,
@@ -62,6 +63,7 @@ import { getSharedDJMixerEngine } from '@/lib/djchancemix/dualDeckEngine';
 import { DJChanceMixConfigService } from '@/lib/djchancemix/configService';
 import { CreatePlaylistModal } from '@/components/playlist/CreatePlaylistModal';
 import { EditPlaylistModal } from '@/components/playlist/EditPlaylistModal';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
 import { DualDeckConsole } from './DualDeckConsole';
 import { MixSettingsPanel } from './MixSettingsPanel';
 import { MixQueuePanel } from './MixQueuePanel';
@@ -106,6 +108,7 @@ export const DJChanceMixStudio: React.FC = () => {
     open: boolean;
     tab: 'songs' | 'view' | 'details';
   }>({ open: false, tab: 'songs' });
+  const [pendingDeleteIndex, setPendingDeleteIndex] = useState<number | null>(null);
 
   const [isShuffled, setIsShuffled] = useState(false);
   const [repeatPlaylist, setRepeatPlaylist] = useState(true);
@@ -566,6 +569,109 @@ export const DJChanceMixStudio: React.FC = () => {
     await handlePlayTrackAt(prevIdx);
   }, [snapshot, queue, currentIndex, repeatPlaylist, handlePlayTrackAt]);
 
+  // Keep refs to transport handlers so iOS/Android lock-screen MediaSession controls always fire fresh state
+  const playPauseRef = useRef(handlePlayPauseMain);
+  const skipNextRef = useRef(handleSkipNext);
+  const skipPrevRef = useRef(handleSkipPrev);
+  const activeDeckIdRef = useRef(snapshot.activeDeck);
+  useEffect(() => {
+    playPauseRef.current = handlePlayPauseMain;
+    skipNextRef.current = handleSkipNext;
+    skipPrevRef.current = handleSkipPrev;
+    activeDeckIdRef.current = snapshot.activeDeck;
+  }, [handlePlayPauseMain, handleSkipNext, handleSkipPrev, snapshot.activeDeck]);
+
+  // Lock-Screen & Screen-Off MediaSession Controls for DJChanceMix (iPhone, iPad, Android)
+  // Explicitly sets `seekbackward` & `seekforward` to `null` so iOS Safari ALWAYS displays Back (⏮) & Forward (⏭)!
+  const mediaSessionTrack = snapshot.decks[snapshot.activeDeck].track;
+  const mediaSessionPlaying =
+    snapshot.decks[snapshot.activeDeck].status === 'playing' ||
+    snapshot.decks[snapshot.activeDeck].status === 'transitioning';
+  const lastMsPosUpdateRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !mediaSessionTrack) return;
+    const rawCover = mediaSessionTrack.coverUrl || '/images/studio_cover.jpg';
+    const absCover = rawCover.startsWith('http')
+      ? rawCover
+      : `${window.location.origin}${rawCover.startsWith('/') ? '' : '/'}${rawCover}`;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: mediaSessionTrack.title,
+        artist: mediaSessionTrack.artistName || 'ChanceTEK One',
+        album: activePlaylistName || 'DJChanceMix',
+        artwork: [
+          { src: absCover, sizes: '96x96' },
+          { src: absCover, sizes: '192x192' },
+          { src: absCover, sizes: '512x512' },
+        ],
+      });
+    } catch {}
+  }, [mediaSessionTrack?.id, mediaSessionTrack?.title, mediaSessionTrack?.artistName, mediaSessionTrack?.coverUrl, activePlaylistName]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !mediaSessionTrack) return;
+    try {
+      navigator.mediaSession.playbackState = mediaSessionPlaying ? 'playing' : 'paused';
+    } catch {}
+  }, [mediaSessionPlaying, mediaSessionTrack?.id]);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !('mediaSession' in navigator) ||
+      !('setPositionState' in navigator.mediaSession) ||
+      !mediaSessionTrack ||
+      !mediaSessionPlaying
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastMsPosUpdateRef.current < 1000) return;
+    lastMsPosUpdateRef.current = now;
+    const d = snapshot.decks[snapshot.activeDeck];
+    if (d.duration > 0 && Number.isFinite(d.duration)) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: d.duration,
+          playbackRate: d.playbackRate || 1,
+          position: Math.min(Math.max(0, d.currentTime || 0), d.duration),
+        });
+      } catch {}
+    }
+  }, [snapshot, mediaSessionTrack, mediaSessionPlaying]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !mediaSessionPlaying) return;
+    const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {}
+    };
+    setHandler('play', () => {
+      void playPauseRef.current();
+    });
+    setHandler('pause', () => {
+      engineRef.current.pauseAll();
+    });
+    setHandler('stop', () => {
+      engineRef.current.pauseAll();
+    });
+    setHandler('previoustrack', () => {
+      void skipPrevRef.current();
+    });
+    setHandler('nexttrack', () => {
+      void skipNextRef.current();
+    });
+    setHandler('seekto', (details) => {
+      if (details.seekTime !== undefined && details.seekTime !== null) {
+        engineRef.current.seekDeck(activeDeckIdRef.current, details.seekTime);
+      }
+    });
+    setHandler('seekbackward', null);
+    setHandler('seekforward', null);
+  }, [mediaSessionPlaying]);
+
   const handleManualLoadToDeck = useCallback(
     async (deckId: DeckId, track: DJTrackSource) => {
       await engineRef.current.manualLoadTrackToDeck(deckId, track, false);
@@ -748,7 +854,54 @@ export const DJChanceMixStudio: React.FC = () => {
     ]
   );
 
-  const handleRemoveTrack = useCallback(
+  const handleReorderQueue = useCallback(
+    (reordered: DJTrackSource[]) => {
+      if (activePlaylistId && !canManageActivePlaylist) {
+        notify('Only the playlist owner can rearrange songs in this playlist.');
+        return;
+      }
+      queueRef.current = reordered;
+      setQueue(reordered);
+
+      if (activePlaylistObject && canManageActivePlaylist) {
+        const itemIds = reordered
+          .map((t) => activePlaylistObject.items.find((it) => it.mediaId === t.id)?.id)
+          .filter((id): id is string => Boolean(id));
+        if (itemIds.length === activePlaylistObject.items.length) {
+          PlaylistService.reorderPlaylistItems(
+            activePlaylistObject.id,
+            currentUserId,
+            itemIds,
+            false,
+            currentEmail
+          );
+        }
+      }
+
+      const activeId = snapshot.decks[snapshot.activeDeck].track?.id;
+      const newCurIdx = activeId ? reordered.findIndex((t) => t.id === activeId) : currentIndex;
+      if (newCurIdx >= 0) {
+        currentIndexRef.current = newCurIdx;
+        setCurrentIndex(newCurIdx);
+        const upcoming = resolveUpcomingTrack(newCurIdx, activeId);
+        void engineRef.current.preloadNextTrack(upcoming, { allowDuplicateOfActive: false });
+      }
+      notify('Updated song order.');
+    },
+    [
+      activePlaylistId,
+      canManageActivePlaylist,
+      activePlaylistObject,
+      currentUserId,
+      currentEmail,
+      snapshot,
+      currentIndex,
+      resolveUpcomingTrack,
+      notify,
+    ]
+  );
+
+  const executeRemoveTrack = useCallback(
     (index: number) => {
       if (activePlaylistId && !canManageActivePlaylist) {
         notify('Only the playlist owner can delete songs from this playlist.');
@@ -775,8 +928,23 @@ export const DJChanceMixStudio: React.FC = () => {
         currentIndexRef.current = nextIdx;
         setCurrentIndex(nextIdx);
       }
+      if (removed) {
+        notify(`Removed "${removed.title}" (recoverable for 30 days in Library → Recently Deleted).`);
+      }
     },
     [activePlaylistId, canManageActivePlaylist, queue, activePlaylistObject, currentUserId, currentEmail, currentIndex, notify]
+  );
+
+  const handleRemoveTrack = useCallback(
+    (index: number) => {
+      if (activePlaylistId && !canManageActivePlaylist) {
+        notify('Only the playlist owner can delete songs from this playlist.');
+        return;
+      }
+      if (index < 0 || index >= queue.length) return;
+      setPendingDeleteIndex(index);
+    },
+    [activePlaylistId, canManageActivePlaylist, queue.length, notify]
   );
 
   const handleAddCatalogTrack = useCallback(
@@ -1382,6 +1550,20 @@ export const DJChanceMixStudio: React.FC = () => {
           }}
           onToggleScratchTrainer={() => setShowScratchTrainer((v) => !v)}
           showScratchTrainer={showScratchTrainer}
+          onToggleDeckEcho={(deckId: DeckId, enabled: boolean) => {
+            engineRef.current.setDeckEchoEnabled(deckId, enabled);
+            notify(`Deck ${deckId} Echo FX ${enabled ? 'ON' : 'OFF'}.`);
+          }}
+          onUpdateDeckEcho={(
+            deckId: DeckId,
+            partial: Partial<Pick<DeckEchoState, 'beatDivision' | 'wet' | 'feedback'>>
+          ) => {
+            engineRef.current.setDeckEchoOptions(deckId, partial);
+          }}
+          onTriggerDeckEchoOut={(deckId: DeckId) => {
+            const res = engineRef.current.triggerDeckEchoOut(deckId);
+            notify(res.message);
+          }}
         />
       )}
 
@@ -1419,6 +1601,7 @@ export const DJChanceMixStudio: React.FC = () => {
         onManualLoadToDeck={(deckId, track) => void handleManualLoadToDeck(deckId, track)}
         onCueNextTrack={handleCueNextTrack}
         onMoveTrack={handleMoveTrack}
+        onReorderQueue={handleReorderQueue}
         onRemoveTrack={handleRemoveTrack}
         onAddCatalogTrack={handleAddCatalogTrack}
         onImportLocalFiles={handleImportLocalFiles}
@@ -1476,6 +1659,25 @@ export const DJChanceMixStudio: React.FC = () => {
           }}
         />
       )}
+      <ConfirmDeleteModal
+        isOpen={pendingDeleteIndex !== null && Boolean(queue[pendingDeleteIndex])}
+        title={activePlaylistId ? 'Remove Song from Playlist?' : 'Remove Song from Mix Queue?'}
+        itemName={pendingDeleteIndex !== null ? queue[pendingDeleteIndex]?.title : undefined}
+        description={
+          activePlaylistId
+            ? `Remove "${pendingDeleteIndex !== null ? queue[pendingDeleteIndex]?.title : 'this song'}" from "${activePlaylistName}"?`
+            : `Remove "${pendingDeleteIndex !== null ? queue[pendingDeleteIndex]?.title : 'this song'}" from the active DJ mix queue?`
+        }
+        recoverableFor30Days={Boolean(activePlaylistId)}
+        confirmLabel="Confirm Delete"
+        onCancel={() => setPendingDeleteIndex(null)}
+        onConfirm={() => {
+          if (pendingDeleteIndex !== null) {
+            executeRemoveTrack(pendingDeleteIndex);
+          }
+          setPendingDeleteIndex(null);
+        }}
+      />
     </div>
   );
 };

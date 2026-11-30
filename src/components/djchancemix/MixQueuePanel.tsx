@@ -21,6 +21,7 @@ import {
   Radio,
   Zap,
   Lock,
+  GripVertical,
 } from 'lucide-react';
 import { Playlist } from '@/types/playlist';
 import {
@@ -31,6 +32,7 @@ import {
   TrackAudioAnalysis,
 } from '@/types/djchancemix';
 import { planTransition } from '@/lib/djchancemix/transitionIntelligence';
+import { usePressHoldReorder } from '@/hooks/usePressHoldReorder';
 
 interface MixQueuePanelProps {
   playlists: Playlist[];
@@ -56,6 +58,7 @@ interface MixQueuePanelProps {
   onManualLoadToDeck: (deckId: DeckId, track: DJTrackSource) => void;
   onCueNextTrack: (track: DJTrackSource) => void;
   onMoveTrack: (index: number, direction: 'up' | 'down') => void;
+  onReorderQueue?: (reordered: DJTrackSource[]) => void;
   onRemoveTrack: (index: number) => void;
   onAddCatalogTrack: (track: DJTrackSource) => void;
   onImportLocalFiles: (files: FileList) => void;
@@ -86,6 +89,7 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
   onManualLoadToDeck,
   onCueNextTrack,
   onMoveTrack,
+  onReorderQueue,
   onRemoveTrack,
   onAddCatalogTrack,
   onImportLocalFiles,
@@ -98,6 +102,21 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
   const activeTrack = queue.find((t) => t.id === activeTrackId) || null;
   const activeAnalysis = activeTrack ? analyses[activeTrack.id] : null;
   const isEditingAllowedOnQueue = !activePlaylistId || canManageActivePlaylist;
+
+  const {
+    containerRef: queueListRef,
+    displayItems: orderedQueue,
+    draggingIndex,
+    registerRowRef,
+    onRowPointerDown,
+    onHandlePointerDown,
+  } = usePressHoldReorder<DJTrackSource>({
+    items: queue,
+    enabled: Boolean(isEditingAllowedOnQueue && onReorderQueue && queue.length > 1),
+    onCommitOrder: (reordered) => {
+      onReorderQueue?.(reordered);
+    },
+  });
 
   const filteredCatalog = catalogTracks
     .filter((t) => {
@@ -406,10 +425,11 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
           </button>
         </div>
       ) : (
-        <div className="divide-y divide-white/5 max-h-[480px] overflow-y-auto pr-1">
-          {queue.map((track, idx) => {
+        <div ref={queueListRef} className="divide-y divide-white/5 max-h-[480px] overflow-y-auto pr-1">
+          {orderedQueue.map((track, idx) => {
             const isCurrent = track.id === activeTrackId;
             const isNext = track.id === nextTrackId;
+            const isBeingDragged = draggingIndex === idx;
             const analysis = analyses[track.id];
 
             let compatScore: number | null = null;
@@ -426,8 +446,13 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
             return (
               <div
                 key={`${track.id}-${idx}`}
-                className={`py-2.5 px-2.5 rounded-2xl flex items-center justify-between gap-2.5 transition-all ${
-                  isCurrent
+                ref={registerRowRef(idx)}
+                onPointerDown={isEditingAllowedOnQueue && onReorderQueue ? onRowPointerDown(idx) : undefined}
+                style={isBeingDragged ? { touchAction: 'none' } : undefined}
+                className={`py-2.5 px-2.5 rounded-2xl flex items-center justify-between gap-2.5 transition-all select-none ${
+                  isBeingDragged
+                    ? 'bg-brand-gold/20 border border-brand-gold/70 shadow-[0_8px_24px_rgba(245,195,68,0.25)] scale-[1.01] relative z-10'
+                    : isCurrent
                     ? 'bg-brand-gold/10 border border-brand-gold/30'
                     : isNext
                     ? 'bg-cyan-500/10 border border-cyan-400/25'
@@ -435,6 +460,20 @@ export const MixQueuePanel: React.FC<MixQueuePanelProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                  {isEditingAllowedOnQueue && onReorderQueue && orderedQueue.length > 1 && (
+                    <span
+                      onPointerDown={onHandlePointerDown(idx)}
+                      style={{ touchAction: 'none' }}
+                      className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
+                        isBeingDragged
+                          ? 'text-brand-gold bg-brand-gold/20'
+                          : 'text-neutral-500 hover:text-brand-gold hover:bg-white/10'
+                      }`}
+                      title="Press & hold or drag to reorder song"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
+                  )}
                   <span className="w-5 text-center text-[11px] font-mono text-neutral-500 shrink-0">
                     {idx + 1}
                   </span>

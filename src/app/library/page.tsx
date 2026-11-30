@@ -59,6 +59,9 @@ import { FavoriteButton } from '@/components/social/FavoriteButton';
 import { VideoThumbnail } from '@/components/media/VideoThumbnail';
 import { AuthModal } from '@/components/auth/AuthModal';
 import { PodcastEpisode } from '@/types/media';
+import { AccountRecoveryVaultSection } from '@/components/recovery/AccountRecoveryVaultSection';
+import { AccountRecoveryService } from '@/lib/recovery/AccountRecoveryService';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
 
 function formatRelativeTime(isoString: string): string {
   try {
@@ -94,10 +97,12 @@ type LibraryTabKey =
   | 'artists'
   | 'producers'
   | 'projects'
-  | 'history';
+  | 'history'
+  | 'recovery';
 
 function normalizeInitialTab(raw: string | null): LibraryTabKey {
   if (!raw || raw === 'liked' || raw === 'favorites') return 'all';
+  if (raw === 'deleted' || raw === 'recently-deleted' || raw === 'trash') return 'recovery';
   const valid: LibraryTabKey[] = [
     'all',
     'music',
@@ -109,6 +114,7 @@ function normalizeInitialTab(raw: string | null): LibraryTabKey {
     'producers',
     'projects',
     'history',
+    'recovery',
   ];
   return valid.includes(raw as LibraryTabKey) ? (raw as LibraryTabKey) : 'all';
 }
@@ -129,6 +135,8 @@ function LibraryContent() {
   const [editPlaylistTarget, setEditPlaylistTarget] = useState<Playlist | null>(null);
   const [sharePlaylistTarget, setSharePlaylistTarget] = useState<Playlist | null>(null);
   const [deletePlaylistId, setDeletePlaylistId] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<null | 'clear-history' | 'reset-library'>(null);
+  const [recoveryCount, setRecoveryCount] = useState(0);
   const [, setCatalogVersion] = useState(0);
 
   const currentEmail = (profile?.email || user?.email) || undefined;
@@ -140,13 +148,39 @@ function LibraryContent() {
     setActiveTab(normalizeInitialTab(searchParams.get('tab')));
   }, [searchParams]);
 
+  useEffect(() => {
+    const syncRecoveryCount = () => {
+      setRecoveryCount(AccountRecoveryService.getDeletedItems(currentUserId, currentEmail).length);
+    };
+    syncRecoveryCount();
+    void AccountRecoveryService.syncFromServer(currentUserId, currentEmail).then((items) =>
+      setRecoveryCount(items.length)
+    );
+    const unsub = AccountRecoveryService.subscribe(syncRecoveryCount);
+    return () => unsub();
+  }, [currentUserId, currentEmail]);
+
   const handleResetEntireLibrary = () => {
-    if (confirm('Clear all favorited items and playback history from your Library?')) {
-      FavoritesService.clearFavorites(currentUserId);
-      setFavorites([]);
-      HistoryService.clearHistory(currentUserId, secondaryUserId);
-      setHistory([]);
+    setConfirmDialog('reset-library');
+  };
+
+  const executeConfirmedLibraryReset = () => {
+    if (history.length > 0) {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: currentUserId,
+        email: currentEmail,
+        kind: 'history',
+        itemId: `history-${Date.now()}`,
+        title: `Listening & Watch History (${history.length} items)`,
+        subtitle: 'Archived before clearing Library',
+        payload: history,
+      });
     }
+    FavoritesService.clearFavorites(currentUserId);
+    setFavorites([]);
+    HistoryService.clearHistory(currentUserId, secondaryUserId);
+    setHistory([]);
+    setConfirmDialog(null);
   };
 
   // Load merged History (works for signed-in users AND guests)
@@ -173,9 +207,13 @@ function LibraryContent() {
 
     const loadPlaylists = () => {
       if (currentUserId !== 'guest' || currentEmail || isAdmin) {
-        const owned = PlaylistService.getUserPlaylists(currentUserId, currentEmail);
+        // Keep Personal Library strictly for personal (private/unlisted) playlists + explicitly saved playlists.
+        // Public playlists created by the user live exclusively in Public Member Playlists without duplicating here.
+        const ownedPersonal = PlaylistService.getUserPlaylists(currentUserId, currentEmail).filter(
+          (p) => p.visibility !== 'public'
+        );
         const saved = PlaylistService.getSavedPlaylists(currentUserId);
-        const combined = [...owned];
+        const combined = [...ownedPersonal];
         saved.forEach((s) => {
           if (!combined.some((p) => p.id === s.id)) {
             combined.push(s);
@@ -423,10 +461,24 @@ function LibraryContent() {
   };
 
   const handleClearHistory = () => {
-    if (confirm('Are you sure you want to clear your listening and watch history?')) {
-      HistoryService.clearHistory(currentUserId, secondaryUserId);
-      setHistory([]);
+    setConfirmDialog('clear-history');
+  };
+
+  const executeConfirmedClearHistory = () => {
+    if (history.length > 0) {
+      AccountRecoveryService.archiveDeletedItem({
+        userId: currentUserId,
+        email: currentEmail,
+        kind: 'history',
+        itemId: `history-${Date.now()}`,
+        title: `Listening & Watch History (${history.length} items)`,
+        subtitle: 'Cleared from Library History',
+        payload: history,
+      });
     }
+    HistoryService.clearHistory(currentUserId, secondaryUserId);
+    setHistory([]);
+    setConfirmDialog(null);
   };
 
   const tabsConfig: Array<{ id: LibraryTabKey; label: string; count: number; icon: any }> = [
@@ -440,6 +492,7 @@ function LibraryContent() {
     { id: 'producers', label: 'Producers', count: favoriteProducers.length, icon: Sliders },
     { id: 'projects', label: 'Projects', count: favoriteProjects.length, icon: FolderKanban },
     { id: 'history', label: 'History', count: history.length, icon: History },
+    { id: 'recovery', label: 'Recently Deleted (30d)', count: recoveryCount, icon: Trash2 },
   ];
 
   return (
@@ -809,7 +862,7 @@ function LibraryContent() {
                 Playlists ({allLibraryPlaylists.length})
               </h3>
               <p className="text-xs text-neutral-400 mt-0.5">
-                All playlists you created, saved, or favorited — private or public.
+                Your personal (private/unlisted) playlists plus any public playlists you saved or favorited.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -870,6 +923,9 @@ function LibraryContent() {
                       <div className="absolute inset-0 z-20 bg-black/90 backdrop-blur-sm rounded-2xl flex flex-col items-center justify-center p-4 space-y-2 text-center animate-in fade-in">
                         <Trash2 className="w-5 h-5 text-red-400" />
                         <p className="text-xs font-bold text-white">Delete &ldquo;{pl.name}&rdquo;?</p>
+                        <p className="text-[10px] text-emerald-300">
+                          30-day recovery available in Recently Deleted.
+                        </p>
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             onClick={() => setDeletePlaylistId(null)}
@@ -1553,6 +1609,30 @@ function LibraryContent() {
         </div>
       )}
 
+      {/* 11. Recently Deleted — 30-Day Account Recovery Vault */}
+      {activeTab === 'recovery' && <AccountRecoveryVaultSection />}
+
+      <ConfirmDeleteModal
+        isOpen={confirmDialog === 'clear-history'}
+        title="Clear Listening & Watch History?"
+        itemName={`${history.length} History Items`}
+        description="Are you sure you want to clear your playback history? A backup snapshot will be held in your 30-Day Account Recovery Vault so you can restore it anytime."
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Clear History"
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={executeConfirmedClearHistory}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={confirmDialog === 'reset-library'}
+        title="Clear Library Favorites & History?"
+        description="Are you sure you want to clear all favorited items and playback history from your Library? Your playback history snapshot will be saved in Recently Deleted for 30 days."
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Clear Library"
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={executeConfirmedLibraryReset}
+      />
+
       {isAuthModalOpen && (
         <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
       )}
@@ -1562,7 +1642,9 @@ function LibraryContent() {
           isOpen={showCreatePlaylistModal}
           onClose={() => setShowCreatePlaylistModal(false)}
           onCreated={(newPl) => {
-            setUserPlaylists((prev) => [newPl, ...prev]);
+            if (newPl.visibility !== 'public') {
+              setUserPlaylists((prev) => [newPl, ...prev]);
+            }
           }}
         />
       )}

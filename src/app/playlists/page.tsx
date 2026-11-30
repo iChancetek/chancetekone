@@ -78,11 +78,13 @@ export default function PlaylistsPage() {
     };
 
     if (currentUserId || currentEmail) {
+      // Personal playlists ONLY (private & unlisted) — public playlists live exclusively
+      // in Public Member Playlists so selecting Public never duplicates into Personal Playlists.
       const userPls = PlaylistService.getUserPlaylists(currentUserId, currentEmail, {
         type: activeTab,
         searchQuery,
         sortBy: 'recent',
-      });
+      }).filter((p) => p.visibility !== 'public');
       setUserPlaylists(userPls);
 
       const sharedPls = PlaylistService.getSharedPlaylists(currentUserId, currentEmail, {
@@ -283,12 +285,12 @@ export default function PlaylistsPage() {
               : 'bg-white/5 hover:bg-white/10 text-neutral-300 border-white/10'
             }`}
         >
-          <Radio className="w-3.5 h-3.5 text-brand-gold" />
-          <span>My Playlists ({userPlaylists.length})</span>
+          <Lock className="w-3.5 h-3.5 text-brand-gold" />
+          <span>Personal Playlists ({userPlaylists.length})</span>
         </button>
       </div>
 
-      {/* 3. My Playlists Section (Authenticated) or Guest Intro */}
+      {/* 3. Personal Playlists Section (Authenticated) or Guest Intro */}
       {sectionScope !== 'public' && (
         <section className="space-y-4">
           <div className="flex items-center justify-between">
@@ -296,9 +298,11 @@ export default function PlaylistsPage() {
               <Radio className="w-4 h-4 text-brand-gold shrink-0" />
               <div>
                 <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight leading-tight">
-                  My Playlists {isAuthenticated && `(${userPlaylists.length})`}
+                  My Personal Playlists {isAuthenticated && `(${userPlaylists.length})`}
                 </h2>
-                <p className="text-xs text-neutral-400 font-medium">Keep your playlists Private or share them Publicly</p>
+                <p className="text-xs text-neutral-400 font-medium">
+                  Private &amp; link-only personal playlists. Public playlists live exclusively in Public Member Playlists below.
+                </p>
               </div>
             </div>
             {isAuthenticated && userPlaylists.length > 0 && (
@@ -364,7 +368,9 @@ export default function PlaylistsPage() {
                       <div className="absolute inset-0 z-20 bg-black/90 backdrop-blur-sm rounded-3xl flex flex-col items-center justify-center p-6 space-y-3 animate-in fade-in duration-200">
                         <Trash2 className="w-6 h-6 text-red-400" />
                         <p className="text-xs font-bold text-white text-center">Delete "{pl.name}"?</p>
-                        <p className="text-[10px] text-neutral-400 text-center">This action cannot be undone.</p>
+                        <p className="text-[10px] text-emerald-300 text-center">
+                          30-day recovery available in Library → Recently Deleted.
+                        </p>
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             onClick={() => setDeleteConfirmId(null)}
@@ -740,7 +746,9 @@ export default function PlaylistsPage() {
                       <div className="absolute inset-0 z-20 bg-black/90 backdrop-blur-sm rounded-3xl flex flex-col items-center justify-center p-6 space-y-3 animate-in fade-in duration-200">
                         <Trash2 className="w-6 h-6 text-red-400" />
                         <p className="text-xs font-bold text-white text-center">Delete &ldquo;{pl.name}&rdquo;?</p>
-                        <p className="text-[10px] text-neutral-400 text-center">This action cannot be undone.</p>
+                        <p className="text-[10px] text-emerald-300 text-center">
+                          30-day recovery available in Library → Recently Deleted.
+                        </p>
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             onClick={() => setDeleteConfirmId(null)}
@@ -940,6 +948,11 @@ export default function PlaylistsPage() {
           isOpen={showCreateModal}
           onClose={() => setShowCreateModal(false)}
           onCreated={(newPl) => {
+            if (newPl.visibility === 'public' && sectionScope === 'mine') {
+              setSectionScope('public');
+            } else if (newPl.visibility !== 'public' && sectionScope === 'public') {
+              setSectionScope('mine');
+            }
             refreshPlaylists();
           }}
         />

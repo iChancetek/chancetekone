@@ -28,9 +28,11 @@ import {
   Disc3,
 } from 'lucide-react';
 import {
+  DeckEchoState,
   DeckId,
   DeckSnapshot,
   DJTrackSource,
+  ECHO_BEAT_DIVISIONS,
   MixConfiguration,
   MixerEngineSnapshot,
   SCRATCH_MODE_PRESETS,
@@ -69,6 +71,13 @@ interface DualDeckConsoleProps {
   onResumeAutoMixFromScratch: () => void;
   onToggleScratchTrainer: () => void;
   showScratchTrainer: boolean;
+  // Per-Deck Beat-Synced Echo FX Callbacks
+  onToggleDeckEcho: (deckId: DeckId, enabled: boolean) => void;
+  onUpdateDeckEcho: (
+    deckId: DeckId,
+    partial: Partial<Pick<DeckEchoState, 'beatDivision' | 'wet' | 'feedback'>>
+  ) => void;
+  onTriggerDeckEchoOut: (deckId: DeckId) => void;
 }
 
 function formatTime(sec: number): string {
@@ -110,6 +119,9 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
   onResumeAutoMixFromScratch,
   onToggleScratchTrainer,
   showScratchTrainer,
+  onToggleDeckEcho,
+  onUpdateDeckEcho,
+  onTriggerDeckEchoOut,
 }) => {
   const [pickerDeck, setPickerDeck] = useState<DeckId | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -407,6 +419,135 @@ export const DualDeckConsole: React.FC<DualDeckConsoleProps> = ({
                   </button>
                 );
               })}
+          </div>
+        </div>
+
+        {/* Per-Deck Post-Fader Beat-Synced Echo FX Strip (Independent on Deck A & Deck B) */}
+        <div
+          className={`p-3 rounded-2xl border transition-all space-y-2.5 ${
+            deck.echo.echoOutActive
+              ? 'bg-fuchsia-500/15 border-fuchsia-400/60 shadow-[0_0_20px_rgba(217,70,239,0.22)]'
+              : deck.echo.enabled
+                ? isDeckA
+                  ? 'bg-brand-gold/10 border-brand-gold/45 shadow-[0_0_16px_rgba(245,195,68,0.14)]'
+                  : 'bg-cyan-500/10 border-cyan-400/45 shadow-[0_0_16px_rgba(34,211,238,0.14)]'
+                : 'bg-black/35 border-white/10'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!deck.track}
+                onClick={() => onToggleDeckEcho(deckId, !deck.echo.enabled)}
+                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-35 cursor-pointer ${
+                  deck.echo.enabled
+                    ? isDeckA
+                      ? 'bg-brand-gold text-black border-brand-gold shadow-md'
+                      : 'bg-cyan-400 text-black border-cyan-300 shadow-md'
+                    : 'bg-white/5 hover:bg-white/15 border-white/15 text-neutral-200'
+                }`}
+                title={`Toggle Beat-Synced Echo FX on Deck ${deckId}`}
+              >
+                <Waves className="w-3.5 h-3.5" />
+                <span>Echo {deck.echo.enabled ? 'ON' : 'OFF'}</span>
+              </button>
+
+              <span className="text-[10px] font-mono text-neutral-300">
+                {deck.echo.beatDivision} · <span className={deck.echo.enabled ? accentText : 'text-neutral-400'}>{deck.echo.delayMs}ms</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={!deck.track}
+              onClick={() => onTriggerDeckEchoOut(deckId)}
+              className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all active:scale-95 disabled:opacity-35 cursor-pointer ${
+                deck.echo.echoOutActive
+                  ? 'bg-fuchsia-500 text-white border-fuchsia-300 animate-pulse shadow-[0_0_16px_rgba(217,70,239,0.55)]'
+                  : 'bg-fuchsia-500/15 hover:bg-fuchsia-500/30 border-fuchsia-400/40 text-fuchsia-200'
+              }`}
+              title={`1-Tap Post-Fader Echo Out on Deck ${deckId}: freezes & echoes out smoothly over the other turntable`}
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>{deck.echo.echoOutActive ? 'Echoing Out...' : 'Echo Out'}</span>
+            </button>
+          </div>
+
+          {/* Beat-Synced Echo Time Division Selector */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[9px] font-mono uppercase tracking-wider text-neutral-500 mr-0.5">
+              Beat:
+            </span>
+            {ECHO_BEAT_DIVISIONS.map((div) => {
+              const selected = deck.echo.beatDivision === div;
+              return (
+                <button
+                  key={div}
+                  type="button"
+                  disabled={!deck.track}
+                  onClick={() => {
+                    onUpdateDeckEcho(deckId, { beatDivision: div });
+                    if (!deck.echo.enabled) onToggleDeckEcho(deckId, true);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-extrabold border transition-all disabled:opacity-35 cursor-pointer ${
+                    selected
+                      ? isDeckA
+                        ? 'bg-brand-gold/25 border-brand-gold text-brand-gold'
+                        : 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-neutral-400 hover:text-white'
+                  }`}
+                  title={`Sync Deck ${deckId} Echo to ${div} beat`}
+                >
+                  {div}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Echo Wet Level & Feedback Sliders */}
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono">
+                <span className="text-neutral-400 uppercase">Echo Level</span>
+                <span className={`font-bold ${deck.echo.enabled ? accentText : 'text-neutral-400'}`}>
+                  {Math.round(deck.echo.wet * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={deck.echo.wet}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  onUpdateDeckEcho(deckId, { wet: val });
+                  if (val > 0.02 && !deck.echo.enabled) onToggleDeckEcho(deckId, true);
+                }}
+                className={`w-full cursor-pointer h-1.5 ${isDeckA ? 'accent-brand-gold' : 'accent-cyan-400'}`}
+                aria-label={`Deck ${deckId} echo level`}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono">
+                <span className="text-neutral-400 uppercase">Feedback</span>
+                <span className={`font-bold ${deck.echo.enabled ? accentText : 'text-neutral-400'}`}>
+                  {Math.round(deck.echo.feedback * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.1}
+                max={0.85}
+                step={0.02}
+                value={deck.echo.feedback}
+                onChange={(e) => onUpdateDeckEcho(deckId, { feedback: parseFloat(e.target.value) })}
+                className={`w-full cursor-pointer h-1.5 ${isDeckA ? 'accent-brand-gold' : 'accent-cyan-400'}`}
+                aria-label={`Deck ${deckId} echo feedback repeats`}
+              />
+            </div>
           </div>
         </div>
 

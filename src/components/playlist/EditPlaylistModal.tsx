@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -49,6 +49,8 @@ import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { MediaCatalogService } from '@/lib/media/MediaCatalogService';
 import { MOCK_VIDEOS, MOCK_AUDIOBOOKS } from '@/lib/mockData';
 import { filterAndRankTracks, matchesGenericMediaSearch } from '@/lib/search/universalSearch';
+import { usePressHoldReorder } from '@/hooks/usePressHoldReorder';
+import { ConfirmDeleteModal } from '@/components/common/ConfirmDeleteModal';
 
 interface EditPlaylistModalProps {
   isOpen: boolean;
@@ -127,7 +129,48 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
   const [showAddSongs, setShowAddSongs] = useState(false);
   const [addMediaType, setAddMediaType] = useState<MediaType | 'podcast'>('music');
   const [addSearchQuery, setAddSearchQuery] = useState('');
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<PlaylistItem | null>(null);
+
+  const handleCommitPressHoldOrder = useCallback(
+    async (reordered: PlaylistItem[]) => {
+      if (!isOwner) return;
+      const reorderedIds = reordered.map((it) => it.id);
+      const res = PlaylistService.reorderPlaylistItems(
+        livePlaylist.id,
+        currentUserId,
+        reorderedIds,
+        false,
+        currentEmail
+      );
+      if (res.success) {
+        setErrorMessage(null);
+        const latest = PlaylistService.getPlaylistById(livePlaylist.id, currentUserId, currentEmail, false);
+        if (latest.playlist) {
+          setLivePlaylist(latest.playlist);
+          onUpdated(latest.playlist);
+          void PlaylistService.syncPlaylistNow(latest.playlist);
+        }
+        setActionNotice('Updated song order.');
+        setTimeout(() => setActionNotice((cur) => (cur === 'Updated song order.' ? null : cur)), 2500);
+      } else {
+        setErrorMessage(res.error || 'Could not reorder songs.');
+      }
+    },
+    [isOwner, livePlaylist.id, currentUserId, currentEmail, onUpdated]
+  );
+
+  const {
+    containerRef: songsListRef,
+    displayItems: orderedSongs,
+    draggingIndex,
+    registerRowRef,
+    onRowPointerDown,
+    onHandlePointerDown,
+  } = usePressHoldReorder<PlaylistItem>({
+    items: livePlaylist.items,
+    enabled: isOpen && activeTab === 'songs' && isOwner,
+    onCommitOrder: handleCommitPressHoldOrder,
+  });
 
   useEffect(() => {
     setMounted(true);
@@ -600,7 +643,7 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-neutral-300">
-                Drag songs or use the up/down arrows to rearrange order, remove tracks, or add new songs.
+                Press &amp; hold any song (or grab the grip handle) and move it up or down to set your order.
               </p>
               <button
                 type="button"
@@ -704,80 +747,92 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-white/5 max-h-[380px] overflow-y-auto pr-1 rounded-2xl bg-white/[0.02] border border-white/10">
-                {livePlaylist.items.map((item, idx) => (
-                  <div
-                    key={item.id}
-                    draggable
-                    onDragStart={() => setDragIdx(idx)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      if (dragIdx !== null) {
-                        void handleDropReorder(dragIdx, idx);
-                        setDragIdx(null);
-                      }
-                    }}
-                    onDragEnd={() => setDragIdx(null)}
-                    className={`p-2.5 sm:p-3 flex items-center justify-between gap-2.5 transition-all ${dragIdx === idx ? 'bg-brand-gold/15 border border-brand-gold/40' : 'hover:bg-white/[0.04]'
+              <div
+                ref={songsListRef}
+                className="divide-y divide-white/5 max-h-[380px] overflow-y-auto pr-1 rounded-2xl bg-white/[0.02] border border-white/10"
+              >
+                {orderedSongs.map((item, idx) => {
+                  const isBeingDragged = draggingIndex === idx;
+                  return (
+                    <div
+                      key={item.id}
+                      ref={registerRowRef(idx)}
+                      onPointerDown={onRowPointerDown(idx)}
+                      style={isBeingDragged ? { touchAction: 'none' } : undefined}
+                      className={`p-2.5 sm:p-3 flex items-center justify-between gap-2.5 transition-all select-none ${
+                        isBeingDragged
+                          ? 'bg-brand-gold/20 border-y border-brand-gold/70 shadow-[0_10px_28px_rgba(245,195,68,0.25)] scale-[1.01] relative z-10'
+                          : 'hover:bg-white/[0.04]'
                       }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span
-                        className="text-neutral-500 hover:text-brand-gold cursor-grab active:cursor-grabbing shrink-0"
-                        title="Drag to rearrange song order"
-                      >
-                        <GripVertical className="w-4 h-4" />
-                      </span>
-                      <span className="w-5 text-center text-xs font-mono font-bold text-brand-gold shrink-0">
-                        {idx + 1}
-                      </span>
-                      <div className="relative w-10 h-10 rounded-xl overflow-hidden border border-white/10 shrink-0 bg-neutral-900">
-                        <Image
-                          src={item.coverUrl || '/images/studio_cover.jpg'}
-                          alt={item.title}
-                          fill
-                          unoptimized
-                          className="object-cover"
-                        />
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <span
+                          onPointerDown={onHandlePointerDown(idx)}
+                          style={{ touchAction: 'none' }}
+                          className={`p-1 -ml-1 rounded-lg cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
+                            isBeingDragged
+                              ? 'text-brand-gold bg-brand-gold/20'
+                              : 'text-neutral-400 hover:text-brand-gold hover:bg-white/10'
+                          }`}
+                          title="Press & hold or drag to rearrange song order"
+                          aria-label="Drag handle to reorder song"
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </span>
+                        <span className="w-5 text-center text-xs font-mono font-bold text-brand-gold shrink-0">
+                          {idx + 1}
+                        </span>
+                        <div className="relative w-10 h-10 rounded-xl overflow-hidden border border-white/10 shrink-0 bg-neutral-900">
+                          <Image
+                            src={item.coverUrl || '/images/studio_cover.jpg'}
+                            alt={item.title}
+                            fill
+                            unoptimized
+                            className="object-cover pointer-events-none"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-white truncate">{item.title}</p>
+                          <p className="text-[11px] text-neutral-400 truncate">
+                            {item.artistName} · {formatDuration(item.duration)}
+                            {isBeingDragged && (
+                              <span className="ml-2 text-brand-gold font-bold">Moving...</span>
+                            )}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs sm:text-sm font-bold text-white truncate">{item.title}</p>
-                        <p className="text-[11px] text-neutral-400 truncate">
-                          {item.artistName} · {formatDuration(item.duration)}
-                        </p>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void handleMoveItem(idx, 'up')}
-                        disabled={idx === 0}
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white disabled:opacity-25 cursor-pointer"
-                        title="Move song up"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleMoveItem(idx, 'down')}
-                        disabled={idx === livePlaylist.items.length - 1}
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white disabled:opacity-25 cursor-pointer"
-                        title="Move song down"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveItem(item)}
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-red-500/25 text-neutral-400 hover:text-red-400 cursor-pointer"
-                        title="Delete song from playlist"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleMoveItem(idx, 'up')}
+                          disabled={idx === 0}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white disabled:opacity-25 cursor-pointer"
+                          title="Move song up"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleMoveItem(idx, 'down')}
+                          disabled={idx === orderedSongs.length - 1}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-neutral-300 hover:text-white disabled:opacity-25 cursor-pointer"
+                          title="Move song down"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteItem(item)}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-red-500/25 text-neutral-400 hover:text-red-400 cursor-pointer"
+                          title="Delete song from playlist"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -809,10 +864,10 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
                   </div>
                   <div className="space-y-1">
                     <h4 className="text-base font-bold text-white">
-                      Permanently delete &ldquo;{livePlaylist.name}&rdquo;?
+                      Delete &ldquo;{livePlaylist.name}&rdquo;?
                     </h4>
                     <p className="text-xs text-neutral-300 leading-relaxed">
-                      This playlist will be removed from your Library and member listings. Original tracks on the platform are NOT affected.
+                      This playlist will be removed from your Library and member listings. You can restore it anytime within <strong className="text-emerald-300">30 days</strong> from Library → Recently Deleted. Original tracks on the platform are NOT affected.
                     </p>
                   </div>
                 </div>
@@ -1139,6 +1194,21 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
           }}
         />
       )}
+      <ConfirmDeleteModal
+        isOpen={Boolean(pendingDeleteItem)}
+        title="Remove Song from Playlist?"
+        itemName={pendingDeleteItem?.title}
+        description={`Remove "${pendingDeleteItem?.title || 'this song'}" from "${livePlaylist.name}"?`}
+        recoverableFor30Days={true}
+        confirmLabel="Confirm Delete"
+        onCancel={() => setPendingDeleteItem(null)}
+        onConfirm={() => {
+          if (pendingDeleteItem) {
+            void handleRemoveItem(pendingDeleteItem);
+          }
+          setPendingDeleteItem(null);
+        }}
+      />
     </div>,
     document.body
   );
