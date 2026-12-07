@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 // ============================================================
 // Radio Page — ChanceTEK One Radio
@@ -22,6 +22,7 @@ import {
 import { RadioProvider, useRadio } from '@/lib/radio/RadioContext';
 import { RadioStationId, RadioStation, RadioStationState } from '@/types/radio';
 import { RADIO_STATIONS } from '@/lib/radio/initialCatalog';
+import { ChancellorRadioStudio } from '@/components/radio/ChancellorRadioStudio';
 
 // ── Station Card ──────────────────────────────────────────────
 
@@ -287,6 +288,7 @@ function AgentStatusPanel({ agents }: { agents: Record<string, { status: string;
 
 function RadioPageInner() {
   const { state, activeStation, tuneIn, tuneOut, skip, setVolume } = useRadio();
+  const [showLegacyChannels, setShowLegacyChannels] = useState(false);
 
   const handleTuneIn = useCallback(
     (stationId: RadioStationId) => {
@@ -301,57 +303,39 @@ function RadioPageInner() {
 
   return (
     <div className="space-y-8 py-6">
-      {/* Page Header */}
-      <div className="border-b border-white/5 pb-6">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-brand-gold/20 border border-brand-gold/40 text-brand-gold text-xs font-semibold uppercase tracking-wider mb-2">
-          <Radio className="w-3.5 h-3.5" />
-          ChanceTEK One Radio
-        </div>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-white">
-          ChanceTEK One Radio
-        </h1>
-        <p className="text-sm text-neutral-400 mt-1 max-w-xl">
-          Two stations powered by a coordinated team of AI agents — autonomously programming,
-          performing, and broadcasting around the clock.
-        </p>
-      </div>
+      {/* Flagship Experience: CHANCETEK ONE AI INTERNET RADIO — Hosted by Chancellor */}
+      <ChancellorRadioStudio />
 
-      {/* Station Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {RADIO_STATIONS.map((station) => (
-          <StationCard
-            key={station.id}
-            station={station}
-            stationState={state.stations[station.id]}
-            isActive={activeStation === station.id}
-            onTuneIn={() => handleTuneIn(station.id)}
-            onTuneOut={() => tuneOut(station.id)}
-            onSkip={() => skip(station.id)}
-            onSetVolume={(vol) => setVolume(station.id, vol)}
-          />
-        ))}
-      </div>
+      {/* Collapsible Legacy Multi-Agent Demo Channels (Preserved Additively) */}
+      <div className="pt-4 border-t border-white/10 space-y-4">
+        <button
+          type="button"
+          onClick={() => setShowLegacyChannels((v) => !v)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-neutral-300 hover:text-white transition-all cursor-pointer"
+        >
+          <Radio className="w-3.5 h-3.5 text-brand-gold" />
+          <span>{showLegacyChannels ? 'Hide' : 'Show'} Additional Studio Channels</span>
+        </button>
 
-      {/* Agent Status */}
-      <AgentStatusPanel agents={state.agents} />
-
-      {/* About */}
-      <div className="glass-panel rounded-3xl border border-white/5 p-5 bg-white/5 space-y-3">
-        <h3 className="text-sm font-bold text-white flex items-center gap-2">
-          <Zap className="w-4 h-4 text-brand-gold" /> How It Works
-        </h3>
-        <p className="text-sm text-neutral-400 leading-relaxed">
-          Each radio station is managed by a coordinated network of six AI agents:{' '}
-          <span className="text-white font-medium">Ingestion</span> validates and prepares music uploaded by our admin team,{' '}
-          <span className="text-white font-medium">Intelligence</span> analyzes BPM, energy, and mood,{' '}
-          <span className="text-white font-medium">Programming</span> builds dynamic playlists with diversity controls,{' '}
-          <span className="text-white font-medium">AI DJ</span> writes and voices station intros,{' '}
-          <span className="text-white font-medium">Broadcast</span> manages continuous audio with zero dead air, and{' '}
-          <span className="text-white font-medium">Analytics</span> tracks all listener behavior in real time.
-        </p>
-        <p className="text-xs text-neutral-600">
-          All music is owned and produced by ChanceTEK One. Only admin-approved tracks enter the rotation.
-        </p>
+        {showLegacyChannels && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {RADIO_STATIONS.map((station) => (
+                <StationCard
+                  key={station.id}
+                  station={station}
+                  stationState={state.stations[station.id]}
+                  isActive={activeStation === station.id}
+                  onTuneIn={() => handleTuneIn(station.id)}
+                  onTuneOut={() => tuneOut(station.id)}
+                  onSkip={() => skip(station.id)}
+                  onSetVolume={(vol) => setVolume(station.id, vol)}
+                />
+              ))}
+            </div>
+            <AgentStatusPanel agents={state.agents} />
+          </div>
+        )}
       </div>
     </div>
   );

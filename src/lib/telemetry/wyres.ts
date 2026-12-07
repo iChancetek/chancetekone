@@ -604,7 +604,7 @@ export async function tracedOpenAIChatCompletion(
  */
 export async function tracedOpenAITts(
   openai: OpenAI,
-  params: { model: string; voice: any; input: string },
+  params: { model: string; voice: any; input: string; instructions?: string; speed?: number },
   ctx: {
     name: string;
     feature: string;
@@ -623,7 +623,7 @@ export async function tracedOpenAITts(
   const inputChars = (params.input || '').length;
 
   try {
-    const mp3 = await openai.audio.speech.create(params);
+    const mp3 = await openai.audio.speech.create(params as any);
     const buffer = Buffer.from(await mp3.arrayBuffer());
     const endedMs = Date.now();
     const estimatedCost = estimateWyresCost({ model: params.model, inputChars });

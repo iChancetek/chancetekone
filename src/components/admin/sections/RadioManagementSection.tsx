@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 // ============================================================
 // Radio Management Section — Admin Panel
@@ -26,6 +26,7 @@ import { RadioSong, RadioStationId } from '@/types/radio';
 import { RADIO_INITIAL_CATALOG } from '@/lib/radio/initialCatalog';
 import { MusicIngestionAgent } from '@/lib/radio/agents/MusicIngestionAgent';
 import { radioOrchestrator } from '@/lib/radio/RadioOrchestrator';
+import { ChancellorRadioAdminPanel } from './ChancellorRadioAdminPanel';
 
 const STATION_LABELS: Record<RadioStationId, { label: string; color: string }> = {
   'hip-hop': { label: 'Hip Hop Radio', color: 'text-brand-gold border-brand-gold/40 bg-brand-gold/10' },
@@ -197,6 +198,9 @@ export function RadioManagementSection() {
 
   return (
     <div className="space-y-6 pt-4">
+      {/* CHANCETEK ONE AI INTERNET RADIO — Chancellor Agentic AI DJ Controls */}
+      <ChancellorRadioAdminPanel />
+
       {/* Header */}
       <div className="flex items-start justify-between gap-4 border-b border-white/5 pb-4">
         <div>
