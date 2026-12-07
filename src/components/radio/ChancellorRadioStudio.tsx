@@ -44,6 +44,7 @@ import {
   ListenerRadioPrefs,
 } from '@/lib/radio/chancellorBroadcastEngine';
 import { buildRadioStationShareMetadata } from '@/lib/radio/radioShareMeta';
+import { AudioStorageService } from '@/lib/audio/AudioStorageService';
 import { usePlayer } from '@/lib/player/PlayerContext';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { ReactionButtons } from '@/components/social/ReactionButtons';
@@ -64,6 +65,33 @@ function formatTime(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+const DEFAULT_RNB_COVER = '/images/genres/rnb-neo-soul.jpg';
+
+const SafeRadioThumb: React.FC<{ src?: string; alt: string; className?: string }> = ({
+  src,
+  alt,
+  className = 'object-cover',
+}) => {
+  const [imgSrc, setImgSrc] = useState(
+    src && !src.startsWith('indexeddb://') ? src : DEFAULT_RNB_COVER
+  );
+  useEffect(() => {
+    setImgSrc(src && !src.startsWith('indexeddb://') ? src : DEFAULT_RNB_COVER);
+  }, [src]);
+  return (
+    <Image
+      src={imgSrc || DEFAULT_RNB_COVER}
+      alt={alt}
+      fill
+      unoptimized
+      className={className}
+      onError={() => {
+        if (imgSrc !== DEFAULT_RNB_COVER) setImgSrc(DEFAULT_RNB_COVER);
+      }}
+    />
+  );
+};
+
 export const ChancellorRadioStudio: React.FC = () => {
   const { pause: pauseCatalogPlayer } = usePlayer();
   const { isAdmin } = useAuth();
@@ -78,6 +106,8 @@ export const ChancellorRadioStudio: React.FC = () => {
   const [showShareModal, setShowShareModal] = useState(false);
   const [commentCount, setCommentCount] = useState(0);
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
+  const [hydratedCoverUrl, setHydratedCoverUrl] = useState<string>('');
+  const [coverFailed, setCoverFailed] = useState(false);
 
   useEffect(() => {
     engine.registerExternalPauseHook(() => {
@@ -158,10 +188,48 @@ export const ChancellorRadioStudio: React.FC = () => {
   const progressPct =
     snap.duration > 0 ? Math.min(100, (snap.currentTime / snap.duration) * 100) : 0;
 
-  // 360-degree circular progress ring around floating album artwork
-  const ringRadius = 112;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringDashOffset = ringCircumference * (1 - progressPct / 100);
+  // Always preserve crisp, authentic album cover art for the current song playing
+  // (hydrates embedded IndexedDB APIC cover art when available and never goes blank).
+  const activeArtworkTrack = snap.currentTrack || snap.upNext[0] || null;
+  const activeArtworkTrackId = activeArtworkTrack?.id || '';
+  const activeArtworkRawCover = activeArtworkTrack?.coverUrl || '';
+
+  useEffect(() => {
+    let cancelled = false;
+    setCoverFailed(false);
+
+    const directValid =
+      activeArtworkRawCover && !activeArtworkRawCover.startsWith('indexeddb://')
+        ? activeArtworkRawCover
+        : '';
+
+    setHydratedCoverUrl(directValid || DEFAULT_RNB_COVER);
+
+    if (!activeArtworkTrackId) return;
+
+    const needsEmbeddedLookup =
+      !directValid ||
+      directValid === DEFAULT_RNB_COVER ||
+      directValid.startsWith('/images/genres/') ||
+      activeArtworkRawCover.startsWith('indexeddb://');
+
+    if (needsEmbeddedLookup) {
+      void AudioStorageService.getCoverArt(activeArtworkTrackId)
+        .then((embedded) => {
+          if (!cancelled && embedded && embedded.trim().length > 20) {
+            setHydratedCoverUrl(embedded);
+            setCoverFailed(false);
+          }
+        })
+        .catch(() => { });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArtworkTrackId, activeArtworkRawCover]);
+
+  const displayCoverUrl = coverFailed ? DEFAULT_RNB_COVER : hydratedCoverUrl || DEFAULT_RNB_COVER;
 
   const breakFreq = Math.max(1, config.commercialFrequency || 3);
   const songsUntilBreak = Math.max(0, breakFreq - snap.completedSongsSinceBreak);
@@ -330,100 +398,127 @@ export const ChancellorRadioStudio: React.FC = () => {
             </div>
           </div>
 
-          {/* ── Centerpiece Stage: Sculpted Circular Vinyl Halo + Hero Typography + Master Power Console ── */}
+          {/* ── Centerpiece Stage: Prominent Upright Album Cover Art + Peeking Vinyl + Master Power Console ── */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            {/* Circular Spatial Artwork Orb with 360° SVG Progress Ring */}
-            <div className="lg:col-span-4 flex justify-center">
-              <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
-                {/* Ambient reactive aura behind turntable */}
-                <div
-                  className={`pointer-events-none absolute inset-2 rounded-full transition-opacity duration-700 ${
-                    snap.isLive
-                      ? 'opacity-100 bg-gradient-to-tr from-brand-gold/35 via-brand-purple/35 to-cyan-400/25 blur-2xl'
-                      : 'opacity-40 bg-brand-gold/15 blur-xl'
-                  }`}
-                />
-
-                {/* 360° Precision SVG Track Progress Halo */}
-                <svg
-                  className="absolute inset-0 w-full h-full -rotate-90"
-                  viewBox="0 0 240 240"
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="120"
-                    cy="120"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.10)"
-                    strokeWidth="3"
-                  />
-                  <circle
-                    cx="120"
-                    cy="120"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="url(#radioRingGold)"
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringDashOffset}
-                    className="transition-all duration-300"
-                  />
-                  <defs>
-                    <linearGradient id="radioRingGold" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#ffe27a" />
-                      <stop offset="50%" stopColor="#f5c344" />
-                      <stop offset="100%" stopColor="#c77dff" />
-                    </linearGradient>
-                  </defs>
-                </svg>
-
-                {/* Spinning Circular Vinyl Artwork Medallion */}
-                <div
-                  className={`relative w-44 h-44 sm:w-52 sm:h-52 rounded-full overflow-hidden border-2 border-brand-gold/65 shadow-[0_24px_60px_rgba(0,0,0,0.95)] bg-neutral-950 ${
-                    snap.isLive && snap.phase !== 'paused' ? 'animate-spin-slow' : ''
-                  }`}
-                >
-                  {snap.currentTrack?.coverUrl ? (
+            {/* Prominent, Unobstructed Square Album Cover Art Showcase with Sleek Peeking Spinning Vinyl */}
+            <div className="lg:col-span-4 flex flex-col items-center justify-center gap-3.5">
+              <div className="relative flex items-center justify-center pr-6 sm:pr-8">
+                {/* Color-matched dynamic ambient glow generated from the current song's actual cover art */}
+                {activeArtworkTrack && (
+                  <div
+                    className={`pointer-events-none absolute -inset-4 rounded-3xl overflow-hidden transition-opacity duration-700 ${snap.isLive ? 'opacity-65' : 'opacity-30'
+                      }`}
+                  >
                     <Image
-                      src={snap.currentTrack.coverUrl}
-                      alt={snap.currentTrack.title}
+                      src={displayCoverUrl}
+                      alt=""
                       fill
                       unoptimized
+                      aria-hidden="true"
+                      className="object-cover blur-2xl scale-110"
+                    />
+                  </div>
+                )}
+
+                {/* Sleek Spinning Metallic Vinyl Record Peeking Out Behind Right Edge of Album Sleeve */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 w-44 h-44 sm:w-52 sm:h-52 rounded-full border border-brand-gold/40 shadow-[0_18px_45px_rgba(0,0,0,0.9)] transition-transform duration-700 ${snap.isLive && snap.phase !== 'paused'
+                      ? 'translate-x-2 sm:translate-x-3 animate-spin-slow'
+                      : '-translate-x-5 opacity-75'
+                    }`}
+                  style={{
+                    background:
+                      'repeating-radial-gradient(circle at center, #09080f 0px, #09080f 3px, #191624 4px, #0d0b15 6px)',
+                  }}
+                >
+                  {/* Iridescent studio reflection across vinyl grooves */}
+                  <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_45deg,transparent_0deg,rgba(245,195,68,0.18)_45deg,transparent_95deg,rgba(199,125,255,0.16)_220deg,transparent_275deg)]" />
+                  {/* Gold Center Record Label */}
+                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-gradient-to-br from-[#ffe27a] via-brand-gold to-amber-700 border-2 border-black/70 flex items-center justify-center shadow-inner">
+                    <div className="w-3.5 h-3.5 rounded-full bg-[#06050a] border border-brand-gold/70" />
+                  </div>
+                </div>
+
+                {/* Unobstructed, Crisp, Upright Current Song Album Cover Art Frame */}
+                <div className="relative z-10 w-48 h-48 sm:w-56 sm:h-56 rounded-2xl overflow-hidden border-2 border-brand-gold/75 bg-neutral-950 shadow-[0_24px_65px_rgba(0,0,0,0.95),0_0_32px_rgba(245,195,68,0.22)]">
+                  {activeArtworkTrack ? (
+                    <Image
+                      src={displayCoverUrl}
+                      alt={`${activeArtworkTrack.title} — ${activeArtworkTrack.artistName}`}
+                      fill
+                      unoptimized
+                      priority
                       className="object-cover"
+                      onError={() => setCoverFailed(true)}
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#23143f] via-[#0e0a1a] to-black">
                       <Disc3 className="w-20 h-20 text-brand-gold/80" />
                     </div>
                   )}
-                  {/* Subtle vinyl sheen + spindle center hole */}
-                  <div className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset ring-white/25 bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.18),transparent_55%)]" />
-                  <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#07060d] border-2 border-brand-gold/70 shadow-inner flex items-center justify-center">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        snap.isLive ? 'bg-brand-gold animate-pulse' : 'bg-white/30'
-                      }`}
+
+                  {/* Subtle glass edge sheen — keeps 100% of artwork bright & unobstructed */}
+                  <div className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/20 bg-gradient-to-tr from-transparent via-transparent to-white/[0.08]" />
+
+                  {/* Live State Pill on Top Corner of Cover Art */}
+                  {activeArtworkTrack && (
+                    <div className="absolute top-2.5 left-2.5 z-20">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[9px] font-mono font-black uppercase tracking-wider backdrop-blur-md border shadow-lg ${snap.phase === 'commercial-break'
+                            ? 'bg-amber-500/85 border-amber-200/80 text-black'
+                            : snap.phase === 'crossfading'
+                              ? 'bg-cyan-500/85 border-cyan-200/80 text-black'
+                              : snap.isLive
+                                ? 'bg-black/75 border-brand-gold/70 text-brand-gold'
+                                : 'bg-black/75 border-white/25 text-neutral-200'
+                          }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${snap.phase === 'commercial-break'
+                              ? 'bg-black animate-ping'
+                              : snap.isLive
+                                ? 'bg-emerald-400 animate-pulse'
+                                : 'bg-brand-gold/70'
+                            }`}
+                        />
+                        <span>
+                          {snap.phase === 'commercial-break'
+                            ? 'Commercial Break'
+                            : snap.phase === 'crossfading'
+                              ? '15s DJ Blend'
+                              : snap.currentTrack && radioPoweredOn
+                                ? 'Now Playing'
+                                : 'Up First'}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Precision Bottom Track Progress Bar Integrated Cleanly Into Sleeve Rim */}
+                  <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/70">
+                    <div
+                      className="h-full bg-gradient-to-r from-brand-purple via-brand-gold to-[#fff5c2] transition-all duration-200"
+                      style={{ width: `${progressPct}%` }}
                     />
                   </div>
                 </div>
-
-                {/* Floating Release Year / BPM Chip */}
-                {snap.currentTrack && (
-                  <div className="absolute -bottom-2 px-3.5 py-1 rounded-full bg-[#08070f]/95 border border-brand-gold/45 text-[10px] font-mono font-bold text-brand-gold shadow-xl flex items-center gap-2">
-                    <span>{snap.currentTrack.subgenre}</span>
-                    {snap.currentTrack.releaseYear && (
-                      <>
-                        <span className="text-white/25">•</span>
-                        <span className="text-white">{snap.currentTrack.releaseYear}</span>
-                      </>
-                    )}
-                    <span className="text-white/25">•</span>
-                    <span className="text-cyan-300">{snap.currentTrack.bpm} BPM</span>
-                  </div>
-                )}
               </div>
+
+              {/* Clean Metadata Pill Below Album Jacket (Never Covers Artwork) */}
+              {activeArtworkTrack && (
+                <div className="px-3.5 py-1 rounded-full bg-[#08070f]/95 border border-brand-gold/45 text-[10px] font-mono font-bold text-brand-gold shadow-xl flex items-center gap-2">
+                  <span>{activeArtworkTrack.subgenre}</span>
+                  {activeArtworkTrack.releaseYear && (
+                    <>
+                      <span className="text-white/25">•</span>
+                      <span className="text-white">{activeArtworkTrack.releaseYear}</span>
+                    </>
+                  )}
+                  <span className="text-white/25">•</span>
+                  <span className="text-cyan-300">{activeArtworkTrack.bpm} BPM</span>
+                </div>
+              )}
             </div>
 
             {/* Right 8 Cols: Editorial Station & Track Identity + Sculpted Power & Transport Console */}
@@ -468,11 +563,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                   onClick={() => engine.togglePower()}
                   disabled={!snap.stationOnline}
                   aria-pressed={radioPoweredOn}
-                  className={`group relative inline-flex items-center gap-3 px-7 py-4 rounded-full text-xs sm:text-sm font-black uppercase tracking-[0.16em] transition-all duration-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    radioPoweredOn
+                  className={`group relative inline-flex items-center gap-3 px-7 py-4 rounded-full text-xs sm:text-sm font-black uppercase tracking-[0.16em] transition-all duration-300 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${radioPoweredOn
                       ? 'bg-emerald-500/20 hover:bg-rose-500/25 border-2 border-emerald-400 hover:border-rose-400 text-emerald-100 hover:text-rose-100 shadow-[0_0_40px_rgba(16,185,129,0.3)] backdrop-blur-md'
                       : 'bg-gradient-to-r from-[#ffea85] via-brand-gold to-amber-500 text-black shadow-[0_12px_45px_rgba(245,195,68,0.55)] hover:scale-[1.03] active:scale-[0.98]'
-                  }`}
+                    }`}
                   title={
                     radioPoweredOn
                       ? 'Turn Radio OFF (stops music, DJ voice, and commercials immediately)'
@@ -480,11 +574,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                   }
                 >
                   <span
-                    className={`w-7 h-7 rounded-full flex items-center justify-center ${
-                      radioPoweredOn
+                    className={`w-7 h-7 rounded-full flex items-center justify-center ${radioPoweredOn
                         ? 'bg-emerald-400/25 text-emerald-300 group-hover:bg-rose-400/25 group-hover:text-rose-200'
                         : 'bg-black/15 text-black'
-                    }`}
+                      }`}
                   >
                     <Power className="w-4 h-4 stroke-[2.7]" />
                   </span>
@@ -568,13 +661,12 @@ export const ChancellorRadioStudio: React.FC = () => {
                   return (
                     <div
                       key={`top-${idx}`}
-                      className={`flex-1 rounded-t-full transition-all duration-100 ${
-                        snap.chancellorSpeaking
+                      className={`flex-1 rounded-t-full transition-all duration-100 ${snap.chancellorSpeaking
                           ? 'bg-gradient-to-t from-brand-purple via-fuchsia-400 to-[#ffe68a] shadow-[0_0_14px_rgba(216,150,255,0.5)]'
                           : snap.isLive
                             ? 'bg-gradient-to-t from-amber-500/60 via-brand-gold to-[#fff5c2]'
                             : 'bg-white/15'
-                      }`}
+                        }`}
                       style={{ height: `${pct}%` }}
                     />
                   );
@@ -587,13 +679,12 @@ export const ChancellorRadioStudio: React.FC = () => {
                   return (
                     <div
                       key={`ref-${idx}`}
-                      className={`flex-1 rounded-b-full transition-all duration-100 ${
-                        snap.chancellorSpeaking
+                      className={`flex-1 rounded-b-full transition-all duration-100 ${snap.chancellorSpeaking
                           ? 'bg-gradient-to-b from-fuchsia-400 to-transparent'
                           : snap.isLive
                             ? 'bg-gradient-to-b from-brand-gold to-transparent'
                             : 'bg-white/10'
-                      }`}
+                        }`}
                       style={{ height: `${pct}%` }}
                     />
                   );
@@ -662,28 +753,25 @@ export const ChancellorRadioStudio: React.FC = () => {
                 key={station.id}
                 type="button"
                 onClick={() => handleSelectStation(station.id)}
-                className={`group relative text-left p-4 rounded-2xl border transition-all duration-300 cursor-pointer overflow-hidden ${
-                  isSelected
+                className={`group relative text-left p-4 rounded-2xl border transition-all duration-300 cursor-pointer overflow-hidden ${isSelected
                     ? 'bg-gradient-to-br from-brand-gold/[0.18] via-[#1b1132]/85 to-black border-brand-gold shadow-[0_14px_38px_-10px_rgba(245,195,68,0.35)]'
                     : 'bg-white/[0.025] border-white/[0.07] hover:border-brand-gold/40 hover:bg-white/[0.05]'
-                }`}
+                  }`}
               >
                 <div className="flex items-baseline justify-between gap-2">
                   <span
-                    className={`font-mono text-xl font-black tracking-tight ${
-                      isSelected ? 'text-brand-gold' : 'text-white/80 group-hover:text-brand-gold'
-                    }`}
+                    className={`font-mono text-xl font-black tracking-tight ${isSelected ? 'text-brand-gold' : 'text-white/80 group-hover:text-brand-gold'
+                      }`}
                   >
                     {freq}
                   </span>
                   <span
-                    className={`px-2.5 py-0.5 rounded-full text-[9px] font-mono font-black uppercase tracking-wider ${
-                      isStationDisabled
+                    className={`px-2.5 py-0.5 rounded-full text-[9px] font-mono font-black uppercase tracking-wider ${isStationDisabled
                         ? 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
                         : isSelected
                           ? 'bg-brand-gold text-black'
                           : 'bg-white/[0.07] text-neutral-300'
-                    }`}
+                      }`}
                   >
                     {isStationDisabled ? 'Paused' : station.decadeLabel}
                   </span>
@@ -773,11 +861,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                   <span className="absolute -inset-2 rounded-full bg-gradient-to-tr from-brand-gold/55 via-fuchsia-500/45 to-cyan-400/40 blur-md animate-pulse" />
                 )}
                 <div
-                  className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border-2 transition-all ${
-                    snap.chancellorSpeaking
+                  className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border-2 transition-all ${snap.chancellorSpeaking
                       ? 'border-brand-gold shadow-[0_0_32px_rgba(245,195,68,0.55)]'
                       : 'border-white/20 shadow-2xl'
-                  }`}
+                    }`}
                 >
                   <Image
                     src="/images/radio/chancellor_dj_avatar.jpg"
@@ -788,13 +875,12 @@ export const ChancellorRadioStudio: React.FC = () => {
                   />
                 </div>
                 <span
-                  className={`absolute -bottom-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-mono font-black uppercase whitespace-nowrap border shadow-lg ${
-                    snap.chancellorSpeaking
+                  className={`absolute -bottom-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-mono font-black uppercase whitespace-nowrap border shadow-lg ${snap.chancellorSpeaking
                       ? 'bg-brand-gold text-black border-brand-gold'
                       : radioPoweredOn
                         ? 'bg-emerald-500/90 text-black border-emerald-300'
                         : 'bg-[#0c0a16] text-neutral-300 border-white/20'
-                  }`}
+                    }`}
                 >
                   {snap.chancellorSpeaking
                     ? '● MIC LIVE'
@@ -892,13 +978,12 @@ export const ChancellorRadioStudio: React.FC = () => {
                     return (
                       <span
                         key={i}
-                        className={`px-3 py-1 rounded-full text-[10px] font-mono font-bold border ${
-                          completed
+                        className={`px-3 py-1 rounded-full text-[10px] font-mono font-bold border ${completed
                             ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                             : isCurrentSlot
                               ? 'bg-brand-gold/20 border-brand-gold text-brand-gold shadow-[0_0_16px_rgba(245,195,68,0.3)]'
                               : 'bg-white/[0.03] border-white/10 text-neutral-500'
-                        }`}
+                          }`}
                       >
                         Song {i + 1}
                       </span>
@@ -906,11 +991,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                   })}
                   <span className="text-neutral-600 text-xs">→</span>
                   <span
-                    className={`px-3 py-1 rounded-full text-[10px] font-mono font-black uppercase border ${
-                      snap.phase === 'commercial-break'
+                    className={`px-3 py-1 rounded-full text-[10px] font-mono font-black uppercase border ${snap.phase === 'commercial-break'
                         ? 'bg-amber-500/30 border-amber-400 text-amber-200 animate-pulse'
                         : 'bg-brand-purple/20 border-brand-purple/40 text-purple-200'
-                    }`}
+                      }`}
                   >
                     Break
                   </span>
@@ -1024,11 +1108,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                 engine.updateListenerPrefs({ weatherEnabled: next });
                 setPrefs(engine.getListenerPrefs());
               }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border font-bold cursor-pointer transition-all ${
-                prefs.weatherEnabled && config.weatherEnabled
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border font-bold cursor-pointer transition-all ${prefs.weatherEnabled && config.weatherEnabled
                   ? 'bg-cyan-500/15 border-cyan-400/45 text-cyan-200'
                   : 'bg-white/[0.03] border-white/10 text-neutral-500'
-              }`}
+                }`}
             >
               <CloudSun className="w-3.5 h-3.5" />
               <span>Weather: {prefs.weatherEnabled && config.weatherEnabled ? 'ON' : 'OFF'}</span>
@@ -1041,11 +1124,10 @@ export const ChancellorRadioStudio: React.FC = () => {
                 engine.updateListenerPrefs({ entertainmentEnabled: next });
                 setPrefs(engine.getListenerPrefs());
               }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border font-bold cursor-pointer transition-all ${
-                prefs.entertainmentEnabled && config.entertainmentEnabled
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border font-bold cursor-pointer transition-all ${prefs.entertainmentEnabled && config.entertainmentEnabled
                   ? 'bg-brand-purple/20 border-brand-purple/45 text-purple-200'
                   : 'bg-white/[0.03] border-white/10 text-neutral-500'
-              }`}
+                }`}
             >
               <Newspaper className="w-3.5 h-3.5" />
               <span>
@@ -1151,33 +1233,30 @@ export const ChancellorRadioStudio: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('up-next')}
-              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${
-                activeTab === 'up-next'
+              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${activeTab === 'up-next'
                   ? 'bg-brand-gold text-black shadow-md'
                   : 'text-neutral-300 hover:text-white'
-              }`}
+                }`}
             >
               Up Next ({snap.upNext.length})
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('log')}
-              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${
-                activeTab === 'log'
+              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${activeTab === 'log'
                   ? 'bg-brand-gold text-black shadow-md'
                   : 'text-neutral-300 hover:text-white'
-              }`}
+                }`}
             >
               Broadcast Log ({snap.broadcastLog.length})
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('pool')}
-              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${
-                activeTab === 'pool'
+              className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-all ${activeTab === 'pool'
                   ? 'bg-brand-gold text-black shadow-md'
                   : 'text-neutral-300 hover:text-white'
-              }`}
+                }`}
             >
               {snap.activeStation.shortName} Catalog ({eligiblePool.length})
             </button>
@@ -1204,7 +1283,7 @@ export const ChancellorRadioStudio: React.FC = () => {
                   className="group p-3.5 rounded-2xl bg-white/[0.025] hover:bg-white/[0.06] border border-white/[0.06] hover:border-brand-gold/45 flex items-center gap-3.5 transition-all"
                 >
                   <div className="relative w-14 h-14 rounded-xl overflow-hidden shrink-0 border border-white/15 bg-neutral-900 shadow-lg">
-                    <Image src={track.coverUrl} alt={track.title} fill unoptimized className="object-cover" />
+                    <SafeRadioThumb src={track.coverUrl} alt={track.title} />
                     <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/80 text-[9px] font-mono font-black text-brand-gold">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
@@ -1247,13 +1326,12 @@ export const ChancellorRadioStudio: React.FC = () => {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span
-                        className={`px-2 py-0.5 rounded-full border text-[9px] font-mono font-black uppercase ${
-                          entry.type === 'recovery'
+                        className={`px-2 py-0.5 rounded-full border text-[9px] font-mono font-black uppercase ${entry.type === 'recovery'
                             ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
                             : entry.type === 'commercial'
                               ? 'bg-purple-500/20 border-purple-400/40 text-purple-200'
                               : 'bg-brand-gold/15 border-brand-gold/30 text-brand-gold'
-                        }`}
+                          }`}
                       >
                         {entry.type}
                       </span>
@@ -1286,7 +1364,7 @@ export const ChancellorRadioStudio: React.FC = () => {
                   className="p-3 rounded-2xl bg-white/[0.025] hover:bg-white/[0.05] border border-white/[0.06] flex items-center gap-3 transition-colors"
                 >
                   <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-white/10 bg-neutral-900">
-                    <Image src={track.coverUrl} alt={track.title} fill unoptimized className="object-cover" />
+                    <SafeRadioThumb src={track.coverUrl} alt={track.title} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold text-white truncate">{track.title}</p>

@@ -39,6 +39,7 @@ const CACHE_TTL_MS = 3_000;
 let configMemoryCache: { config: AiRadioConfig; ts: number } | null = null;
 let healthMemoryCache: { data: RadioHealthStoreData; ts: number } | null = null;
 let secretMemoryCache: { apiKey: string; ts: number } | null = null;
+let healthWriteQueue: Promise<unknown> = Promise.resolve();
 
 function canUseFirebaseAdmin(): boolean {
   return Boolean(
@@ -445,74 +446,82 @@ export async function recordServerPlaybackEvent(event: {
   recoveryEvent?: PlaybackRecoveryEvent;
   ttsMetrics?: Partial<TtsMetricsSnapshot>;
 }): Promise<RadioHealthStoreData> {
-  const health = await getServerRadioHealth();
-  const nowIso = new Date().toISOString();
-  const stationId: RadioStationId = event.stationId || 'all-eras';
+  const run = async (): Promise<RadioHealthStoreData> => {
+    const health = await getServerRadioHealth();
+    const nowIso = new Date().toISOString();
+    const stationId: RadioStationId = event.stationId || 'all-eras';
 
-  if (event.kind === 'break-aired') {
-    health.totals.breaksAired += 1;
-  } else if (event.kind === 'tts-metric' && event.ttsMetrics) {
-    health.ttsMetrics = {
-      ...health.ttsMetrics,
-      ...event.ttsMetrics,
-    };
-  } else if (event.track && event.track.id) {
-    const existing: TrackPlaybackHealthRecord = health.tracks[event.track.id] || {
-      trackId: event.track.id,
-      title: event.track.title,
-      artistName: event.track.artistName,
-      audioUrl: event.track.audioUrl,
-      stationId,
-      successCount: 0,
-      skipCount: 0,
-      retryAttempts: 0,
-      failureCount: 0,
-      lastError: null,
-      lastFailedAt: null,
-      lastSuccessAt: null,
-      suppressedUntil: null,
-      manuallyDisabled: false,
-      status: 'healthy',
-    };
+    if (event.kind === 'break-aired') {
+      health.totals.breaksAired += 1;
+    } else if (event.kind === 'tts-metric' && event.ttsMetrics) {
+      health.ttsMetrics = {
+        ...health.ttsMetrics,
+        ...event.ttsMetrics,
+      };
+    } else if (event.track && event.track.id) {
+      const existing: TrackPlaybackHealthRecord = health.tracks[event.track.id] || {
+        trackId: event.track.id,
+        title: event.track.title,
+        artistName: event.track.artistName,
+        audioUrl: event.track.audioUrl,
+        stationId,
+        successCount: 0,
+        skipCount: 0,
+        retryAttempts: 0,
+        failureCount: 0,
+        lastError: null,
+        lastFailedAt: null,
+        lastSuccessAt: null,
+        suppressedUntil: null,
+        manuallyDisabled: false,
+        status: 'healthy',
+      };
 
-    existing.title = event.track.title || existing.title;
-    existing.artistName = event.track.artistName || existing.artistName;
-    existing.audioUrl = event.track.audioUrl || existing.audioUrl;
-    existing.stationId = stationId;
+      existing.title = event.track.title || existing.title;
+      existing.artistName = event.track.artistName || existing.artistName;
+      existing.audioUrl = event.track.audioUrl || existing.audioUrl;
+      existing.stationId = stationId;
 
-    if (event.kind === 'success') {
-      existing.successCount += 1;
-      existing.lastSuccessAt = nowIso;
-      if (!existing.manuallyDisabled) {
-        existing.suppressedUntil = null;
-        existing.status = 'healthy';
-      }
-      health.totals.songsPlayed += 1;
-    } else if (event.kind === 'failure') {
-      existing.failureCount += 1;
-      existing.skipCount += 1;
-      existing.retryAttempts += Math.max(0, Number(event.retryAttempts) || 0);
-      existing.lastError = (event.reason || 'Audio playback failed').slice(0, 260);
-      existing.lastFailedAt = nowIso;
-      if (typeof event.suppressedUntil === 'number') {
-        existing.suppressedUntil = event.suppressedUntil;
-      }
-      if (!existing.manuallyDisabled) {
-        existing.status = existing.suppressedUntil && existing.suppressedUntil > Date.now() ? 'suppressed' : 'retrying';
-      }
-      health.totals.tracksSkippedOnError += 1;
-      if (event.recoveryEvent) {
-        health.recoveryEvents.unshift(event.recoveryEvent);
-        if (event.recoveryEvent.recoveredToTrackId) {
-          health.totals.recoveriesCompleted += 1;
+      if (event.kind === 'success') {
+        existing.successCount += 1;
+        existing.lastSuccessAt = nowIso;
+        if (!existing.manuallyDisabled) {
+          existing.suppressedUntil = null;
+          existing.status = 'healthy';
+        }
+        health.totals.songsPlayed += 1;
+      } else if (event.kind === 'failure') {
+        existing.failureCount += 1;
+        existing.skipCount += 1;
+        existing.retryAttempts += Math.max(0, Number(event.retryAttempts) || 0);
+        existing.lastError = (event.reason || 'Audio playback failed').slice(0, 260);
+        existing.lastFailedAt = nowIso;
+        if (typeof event.suppressedUntil === 'number') {
+          existing.suppressedUntil = event.suppressedUntil;
+        }
+        if (!existing.manuallyDisabled) {
+          existing.status = existing.suppressedUntil && existing.suppressedUntil > Date.now() ? 'suppressed' : 'retrying';
+        }
+        health.totals.tracksSkippedOnError += 1;
+        if (event.recoveryEvent) {
+          health.recoveryEvents.unshift(event.recoveryEvent);
+          if (event.recoveryEvent.recoveredToTrackId) {
+            health.totals.recoveriesCompleted += 1;
+          }
         }
       }
+
+      health.tracks[event.track.id] = existing;
     }
 
-    health.tracks[event.track.id] = existing;
-  }
+    return persistRadioHealth(health);
+  };
 
-  return persistRadioHealth(health);
+  // Serialize concurrent telemetry updates (e.g. Song 3 `success` + `break-aired`) so
+  // Firestore full-doc writes never overwrite each other's counters!
+  const resultPromise = healthWriteQueue.then(run, run);
+  healthWriteQueue = resultPromise.catch(() => {});
+  return resultPromise;
 }
 
 export async function applyAdminHealthAction(params: {

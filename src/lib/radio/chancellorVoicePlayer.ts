@@ -322,6 +322,8 @@ export async function playChancellorAudioOrFallback(params: {
   /** Lead time before clip ends to notify engine for zero-gap music blend (default: 1.2s) */
   nearEndLeadSec?: number;
   onNearEnd?: () => void;
+  /** Optional already-unlocked audio element (e.g. standby deck on iOS/Android background) */
+  fallbackAudioElement?: HTMLAudioElement | null;
 }): Promise<{ played: boolean; mode: 'openai-tts' | 'recorded-audio' | 'browser-voice' | 'silent'; error?: string }> {
   if (typeof window === 'undefined') {
     return { played: false, mode: 'silent' };
@@ -331,16 +333,109 @@ export async function playChancellorAudioOrFallback(params: {
   const rawUrl = (params.audioUrl || '').trim();
   const nearEndLead = params.nearEndLeadSec ?? 1.2;
 
-  if (rawUrl) {
-    const el = getSharedVoiceAudio();
-    if (el) {
-      const myToken = ++activePlaybackToken;
+  const attemptPlayOnElement = (
+    el: HTMLAudioElement,
+    playableSrc: string,
+    myToken: number,
+    fireNearEndEarly = true
+  ): Promise<{ ok: boolean; err?: string }> =>
+    new Promise<{ ok: boolean; err?: string }>((resolve) => {
+      if (myToken !== activePlaybackToken) {
+        resolve({ ok: false, err: 'Cancelled' });
+        return;
+      }
+
       el.onended = null;
       el.onerror = null;
       el.ontimeupdate = null;
       try {
         el.pause();
       } catch { }
+
+      voicePlayingActive = true;
+      voiceUserPaused = false;
+      el.muted = Boolean(params.isMuted);
+      el.volume = vol;
+      el.src = playableSrc;
+      el.load();
+
+      let settled = false;
+      let nearEndFired = false;
+      let retriedPlay = false;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const done = (ok: boolean, err?: string) => {
+        if (settled) return;
+        settled = true;
+        voicePlayingActive = false;
+        clearTimeout(watchdog);
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        el.onended = null;
+        el.onerror = null;
+        el.ontimeupdate = null;
+        if (activeCancelResolver === onCancel) {
+          activeCancelResolver = null;
+        }
+        resolve({ ok, err });
+      };
+      const onCancel = () => {
+        try {
+          el.pause();
+        } catch { }
+        done(false, 'Cancelled');
+      };
+      activeCancelResolver = onCancel;
+
+      const watchdog = setTimeout(() => done(true), 60_000);
+      el.ontimeupdate = () => {
+        if (!fireNearEndEarly || nearEndFired || !params.onNearEnd) return;
+        const dur = el.duration;
+        const cur = el.currentTime || 0;
+        if (Number.isFinite(dur) && dur > 2.2 && dur - cur <= nearEndLead) {
+          nearEndFired = true;
+          try {
+            params.onNearEnd();
+          } catch { }
+        }
+      };
+      el.onended = () => {
+        if (!nearEndFired && params.onNearEnd) {
+          nearEndFired = true;
+          try {
+            params.onNearEnd();
+          } catch { }
+        }
+        done(true);
+      };
+      el.onerror = () => done(false, 'Audio decode/network error');
+
+      const tryPlay = () => {
+        if (settled || myToken !== activePlaybackToken) return;
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch((playErr: any) => {
+            if (settled || myToken !== activePlaybackToken) return;
+            const errMsg = playErr?.message || playErr?.name || 'Playback blocked';
+            if (!retriedPlay && /abort|interrupt|notready|load/i.test(errMsg)) {
+              retriedPlay = true;
+              retryTimer = setTimeout(tryPlay, 180);
+              return;
+            }
+            done(false, errMsg);
+          });
+        }
+      };
+
+      tryPlay();
+    });
+
+  if (rawUrl) {
+    const primaryEl = getSharedVoiceAudio();
+    if (primaryEl) {
+      const myToken = ++activePlaybackToken;
       releaseActiveBlobUrl();
 
       let playableSrc = rawUrl;
@@ -356,65 +451,21 @@ export async function playChancellorAudioOrFallback(params: {
         playableSrc = toCorsSafeDJAudioUrl(rawUrl);
       }
 
-      const audioResult = await new Promise<{ ok: boolean; err?: string }>((resolve) => {
-        if (myToken !== activePlaybackToken) {
-          resolve({ ok: false, err: 'Cancelled' });
-          return;
-        }
+      let audioResult = await attemptPlayOnElement(primaryEl, playableSrc, myToken);
 
-        voicePlayingActive = true;
-        voiceUserPaused = false;
-        el.muted = Boolean(params.isMuted);
-        el.volume = vol;
-        el.src = playableSrc;
-        el.load();
+      // Mobile PWA locked-screen rescue: if sharedVoiceAudio was idle for 12+ mins and iOS/Android
+      // blocks play(), fall back immediately to an already-unlocked broadcast deck audio element!
+      if (
+        !audioResult.ok &&
+        audioResult.err !== 'Cancelled' &&
+        myToken === activePlaybackToken &&
+        params.fallbackAudioElement &&
+        params.fallbackAudioElement !== primaryEl
+      ) {
+        audioResult = await attemptPlayOnElement(params.fallbackAudioElement, playableSrc, myToken, false);
+      }
 
-        let settled = false;
-        let nearEndFired = false;
-        const done = (ok: boolean, err?: string) => {
-          if (settled) return;
-          settled = true;
-          voicePlayingActive = false;
-          clearTimeout(watchdog);
-          el.onended = null;
-          el.onerror = null;
-          el.ontimeupdate = null;
-          if (activeCancelResolver === onCancel) {
-            activeCancelResolver = null;
-          }
-          releaseActiveBlobUrl();
-          resolve({ ok, err });
-        };
-        const onCancel = () => done(false, 'Cancelled');
-        activeCancelResolver = onCancel;
-
-        const watchdog = setTimeout(() => done(true), 50_000);
-        el.ontimeupdate = () => {
-          if (nearEndFired || !params.onNearEnd) return;
-          const dur = el.duration;
-          const cur = el.currentTime || 0;
-          if (Number.isFinite(dur) && dur > 2.2 && dur - cur <= nearEndLead) {
-            nearEndFired = true;
-            try {
-              params.onNearEnd();
-            } catch { }
-          }
-        };
-        el.onended = () => {
-          if (!nearEndFired && params.onNearEnd) {
-            nearEndFired = true;
-            try {
-              params.onNearEnd();
-            } catch { }
-          }
-          done(true);
-        };
-        el.onerror = () => done(false, 'Audio decode/network error');
-
-        el.play().catch((playErr: any) => {
-          done(false, playErr?.message || 'Playback blocked');
-        });
-      });
+      releaseActiveBlobUrl();
 
       if (audioResult.ok) {
         return { played: true, mode: isDataUri || isPredecodedBlob ? 'openai-tts' : 'recorded-audio' };

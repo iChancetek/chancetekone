@@ -418,8 +418,8 @@ export async function traceWyresExecution<T>(
     const output = config.extractOutput
       ? config.extractOutput(result)
       : result && typeof result === 'object'
-      ? (result as Record<string, any>)
-      : { value: result };
+        ? (result as Record<string, any>)
+        : { value: result };
 
     emitWyresTraceAsync({
       ...config,
@@ -472,7 +472,8 @@ export async function tracedOpenAIChatCompletion(
     userId?: string;
     tags?: string[];
     metadata?: Record<string, any>;
-  }
+  },
+  requestOptions?: { timeout?: number; maxRetries?: number }
 ): Promise<any> {
   const runId = generateWyresId('wyr_llm');
   const traceId = ctx.traceId || runId;
@@ -481,7 +482,9 @@ export async function tracedOpenAIChatCompletion(
   const requestedModel = String(params?.model || 'unknown');
 
   try {
-    const response: any = await openai.chat.completions.create(params);
+    const response: any = requestOptions
+      ? await openai.chat.completions.create(params, requestOptions as any)
+      : await openai.chat.completions.create(params);
     const endedMs = Date.now();
     const usage = response?.usage || {};
     const promptTokens = Number(usage.prompt_tokens || 0);
@@ -521,9 +524,9 @@ export async function tracedOpenAIChatCompletion(
         messageCount: Array.isArray(params?.messages) ? params.messages.length : 0,
         messages: Array.isArray(params?.messages)
           ? params.messages.slice(-4).map((m: any) => ({
-              role: m?.role,
-              content: typeof m?.content === 'string' ? m.content.slice(0, 800) : '[structured]',
-            }))
+            role: m?.role,
+            content: typeof m?.content === 'string' ? m.content.slice(0, 800) : '[structured]',
+          }))
           : [],
         toolsCount: Array.isArray(params?.tools) ? params.tools.length : 0,
       },
@@ -536,19 +539,19 @@ export async function tracedOpenAIChatCompletion(
         toolCallsCount: toolCallCount,
         choices: firstChoice
           ? [
-              {
-                index: firstChoice.index ?? 0,
-                finish_reason: firstChoice.finish_reason ?? null,
-                message: {
-                  role: firstChoice.message?.role || 'assistant',
-                  content:
-                    typeof firstChoice.message?.content === 'string'
-                      ? firstChoice.message.content.slice(0, 1200)
-                      : null,
-                  tool_calls_count: toolCallCount,
-                },
+            {
+              index: firstChoice.index ?? 0,
+              finish_reason: firstChoice.finish_reason ?? null,
+              message: {
+                role: firstChoice.message?.role || 'assistant',
+                content:
+                  typeof firstChoice.message?.content === 'string'
+                    ? firstChoice.message.content.slice(0, 1200)
+                    : null,
+                tool_calls_count: toolCallCount,
               },
-            ]
+            },
+          ]
           : [],
       },
       error: null,
@@ -614,7 +617,8 @@ export async function tracedOpenAITts(
     language?: string;
     tags?: string[];
     metadata?: Record<string, any>;
-  }
+  },
+  requestOptions?: { timeout?: number; maxRetries?: number }
 ): Promise<Buffer> {
   const runId = generateWyresId('wyr_tts');
   const traceId = ctx.traceId || runId;
@@ -623,7 +627,9 @@ export async function tracedOpenAITts(
   const inputChars = (params.input || '').length;
 
   try {
-    const mp3 = await openai.audio.speech.create(params as any);
+    const mp3 = requestOptions
+      ? await openai.audio.speech.create(params as any, requestOptions as any)
+      : await openai.audio.speech.create(params as any);
     const buffer = Buffer.from(await mp3.arrayBuffer());
     const endedMs = Date.now();
     const estimatedCost = estimateWyresCost({ model: params.model, inputChars });

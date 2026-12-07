@@ -307,14 +307,21 @@ async function synthesizeChancellorVoice(
   speed: number,
   traceId: string,
   parentRunId: string,
-  regenerate = false
+  regenerate = false,
+  segmentType: ChancellorSegmentType = 'station-welcome'
 ): Promise<{ audioUrl: string | null; modelUsed: string; fromCache?: boolean; ttsError?: string }> {
   const cleanInput = script.trim().slice(0, 900);
   if (!cleanInput) return { audioUrl: null, modelUsed: 'none' };
 
+  // Full multi-part commercial breaks (commercial + weather + news + song handoff) are 500–900 chars.
+  // Routing long commercial breaks directly through OpenAI's fast steerable `gpt-4o-mini-tts`
+  // (honors full vocal instructions + exact `speed` in ~2s instead of 13–18s on multimodal chat)
+  // eliminates client timeout failures so commercials ALWAYS play audibly after every 3rd song!
+  const preferFastSteerableTts = segmentType === 'commercial-break' || cleanInput.length > 340;
+
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`v4-upbeat|${AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
+    .update(`v5-fast-upbeat|${preferFastSteerableTts ? 'tts' : AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
     .digest('hex');
 
   if (!regenerate) {
@@ -346,126 +353,160 @@ async function synthesizeChancellorVoice(
   const hdVoice = mapToHdFallbackVoice(voice);
   let lastError = '';
 
-  // Tier 1 & 2: Next-Gen OpenAI Studio Audio Models (`gpt-audio-1.5` -> `gpt-audio-mini`)
-  // Uses Chat Completions multimodal audio output (future-proof past Jan 2027 /v1/audio/speech deprecation)
-  const audioCompletionModels = Array.from(
-    new Set([
-      AI_CONFIG.studioAudioModel || 'gpt-audio-1.5',
-      AI_CONFIG.studioAudioFallbackModel || 'gpt-audio-mini',
-    ])
-  ).filter((m) => m && !m.startsWith('gpt-4o-mini-tts') && !m.startsWith('tts-'));
-
-  const paceNote =
-    speed <= 0.9
-      ? 'Deliver at a relaxed, smooth pace with subtle warmth.'
-      : speed >= 1.04
-        ? 'Deliver at an energetic, crisp, upbeat groove.'
-        : 'Deliver with a smooth, slightly upbeat, warm rhythmic groove and an engaging smile in your voice — lively and magnetic without ever rushing or shouting.';
-
-  for (const audioModel of audioCompletionModels) {
-    try {
-      const completion = await tracedOpenAIChatCompletion(
-        openai,
-        {
-          model: audioModel,
-          modalities: ['text', 'audio'],
-          audio: { voice, format: 'mp3' },
-          messages: [
-            {
-              role: 'system',
-              content: `${CHANCELLOR_VOICE_INSTRUCTIONS} ${paceNote} Read the user's exact broadcast script aloud word-for-word without adding, omitting, or changing any words, intros, or commentary.`,
-            },
-            {
-              role: 'user',
-              content: cleanInput,
-            },
-          ],
-        },
-        {
-          name: 'ai-radio:chancellor-voice',
-          feature: 'chancetek-ai-internet-radio',
-          category: 'voice_ai',
-          traceId,
-          parentRunId,
-          tags: ['ai-radio', 'chancellor', audioModel, voice],
-          metadata: { voice, speed, apiKeySource, mode: 'multimodal-audio' },
-        }
-      );
-
-      const base64Audio: string | undefined = completion?.choices?.[0]?.message?.audio?.data;
-      if (base64Audio && base64Audio.length > 200) {
-        const audioUrl = `data:audio/mpeg;base64,${base64Audio}`;
-        if (ttsAudioCache.size >= MAX_AUDIO_CACHE_ITEMS) {
-          const oldestKey = ttsAudioCache.keys().next().value;
-          if (oldestKey) ttsAudioCache.delete(oldestKey);
-        }
-        ttsAudioCache.set(cacheKey, { audioUrl, modelUsed: audioModel, createdAt: Date.now() });
-        return { audioUrl, modelUsed: audioModel, fromCache: false };
-      }
-      lastError = `${audioModel} returned no audio payload.`;
-    } catch (err: any) {
-      lastError = err?.message || String(err);
-      console.warn(`[Chancellor Studio Audio] Model ${audioModel} (${voice}) fallback:`, lastError);
+  const storeInCache = (audioUrl: string, modelUsed: string) => {
+    if (ttsAudioCache.size >= MAX_AUDIO_CACHE_ITEMS) {
+      const oldestKey = ttsAudioCache.keys().next().value;
+      if (oldestKey) ttsAudioCache.delete(oldestKey);
     }
-  }
+    ttsAudioCache.set(cacheKey, { audioUrl, modelUsed, createdAt: Date.now() });
+  };
 
-  // Tier 3–5: Fallback to OpenAI Speech Endpoint (`gpt-4o-mini-tts` -> `tts-1-hd` -> `tts-1`)
-  const attempts: Array<{
-    model: string;
-    voice: string;
-    instructions?: string;
-    speed?: number;
-  }> = [
+  const trySpeechEndpointModels = async (
+    attempts: Array<{
+      model: string;
+      voice: string;
+      instructions?: string;
+      speed?: number;
+      timeoutMs: number;
+    }>
+  ): Promise<{ audioUrl: string; modelUsed: string } | null> => {
+    for (const attempt of attempts) {
+      try {
+        const buffer = await tracedOpenAITts(
+          openai,
+          {
+            model: attempt.model,
+            voice: attempt.voice,
+            input: cleanInput,
+            ...(attempt.instructions ? { instructions: attempt.instructions } : {}),
+            ...(attempt.speed ? { speed: attempt.speed } : {}),
+          },
+          {
+            name: 'ai-radio:chancellor-voice',
+            feature: 'chancetek-ai-internet-radio',
+            traceId,
+            parentRunId,
+            tags: ['ai-radio', 'chancellor', attempt.model, attempt.voice, segmentType],
+            metadata: { voice: attempt.voice, speed: attempt.speed, apiKeySource, segmentType },
+          },
+          { timeout: attempt.timeoutMs, maxRetries: 0 }
+        );
+
+        if (buffer && buffer.length > 200) {
+          const audioUrl = `data:audio/mpeg;base64,${buffer.toString('base64')}`;
+          storeInCache(audioUrl, attempt.model);
+          return { audioUrl, modelUsed: attempt.model };
+        }
+        lastError = `${attempt.model} returned empty audio buffer.`;
+      } catch (err: any) {
+        lastError = err?.message || String(err);
+        console.warn(`[Chancellor TTS] Model ${attempt.model} (${attempt.voice}) fallback:`, lastError);
+      }
+    }
+    return null;
+  };
+
+  const tryMultimodalAudioModels = async (
+    timeoutMs: number
+  ): Promise<{ audioUrl: string; modelUsed: string } | null> => {
+    const audioCompletionModels = Array.from(
+      new Set([
+        AI_CONFIG.studioAudioModel || 'gpt-audio-1.5',
+        AI_CONFIG.studioAudioFallbackModel || 'gpt-audio-mini',
+      ])
+    ).filter((m) => m && !m.startsWith('gpt-4o-mini-tts') && !m.startsWith('tts-'));
+
+    const paceNote =
+      speed <= 0.9
+        ? 'Deliver at a relaxed, smooth pace with subtle warmth.'
+        : speed >= 1.04
+          ? 'Deliver at an energetic, crisp, upbeat groove.'
+          : 'Deliver with a smooth, slightly upbeat, warm rhythmic groove and an engaging smile in your voice — lively and magnetic without ever rushing or shouting.';
+
+    for (const audioModel of audioCompletionModels) {
+      try {
+        const completion = await tracedOpenAIChatCompletion(
+          openai,
+          {
+            model: audioModel,
+            modalities: ['text', 'audio'],
+            audio: { voice, format: 'mp3' },
+            messages: [
+              {
+                role: 'system',
+                content: `${CHANCELLOR_VOICE_INSTRUCTIONS} ${paceNote} Read the user's exact broadcast script aloud word-for-word without adding, omitting, or changing any words, intros, or commentary.`,
+              },
+              {
+                role: 'user',
+                content: cleanInput,
+              },
+            ],
+          },
+          {
+            name: 'ai-radio:chancellor-voice',
+            feature: 'chancetek-ai-internet-radio',
+            category: 'voice_ai',
+            traceId,
+            parentRunId,
+            tags: ['ai-radio', 'chancellor', audioModel, voice, segmentType],
+            metadata: { voice, speed, apiKeySource, mode: 'multimodal-audio', segmentType },
+          },
+          { timeout: timeoutMs, maxRetries: 0 }
+        );
+
+        const base64Audio: string | undefined = completion?.choices?.[0]?.message?.audio?.data;
+        if (base64Audio && base64Audio.length > 200) {
+          const audioUrl = `data:audio/mpeg;base64,${base64Audio}`;
+          storeInCache(audioUrl, audioModel);
+          return { audioUrl, modelUsed: audioModel };
+        }
+        lastError = `${audioModel} returned no audio payload.`;
+      } catch (err: any) {
+        lastError = err?.message || String(err);
+        console.warn(`[Chancellor Studio Audio] Model ${audioModel} (${voice}) fallback:`, lastError);
+      }
+    }
+    return null;
+  };
+
+  const speechAttempts = [
     {
       model: AI_CONFIG.ttsModel || 'gpt-4o-mini-tts',
       voice,
       instructions: CHANCELLOR_VOICE_INSTRUCTIONS,
       speed,
+      timeoutMs: 11_000,
     },
     {
       model: AI_CONFIG.ttsHdFallbackModel || 'tts-1-hd',
       voice: hdVoice,
       speed,
+      timeoutMs: 10_000,
     },
     {
       model: AI_CONFIG.ttsLegacyModel || 'tts-1',
       voice: 'onyx',
       speed,
+      timeoutMs: 9_000,
     },
   ];
 
-  for (const attempt of attempts) {
-    try {
-      const buffer = await tracedOpenAITts(
-        openai,
-        {
-          model: attempt.model,
-          voice: attempt.voice,
-          input: cleanInput,
-          ...(attempt.instructions ? { instructions: attempt.instructions } : {}),
-          ...(attempt.speed ? { speed: attempt.speed } : {}),
-        },
-        {
-          name: 'ai-radio:chancellor-voice',
-          feature: 'chancetek-ai-internet-radio',
-          traceId,
-          parentRunId,
-          tags: ['ai-radio', 'chancellor', attempt.model, attempt.voice],
-          metadata: { voice: attempt.voice, speed: attempt.speed, apiKeySource },
-        }
-      );
+  if (preferFastSteerableTts) {
+    // Commercial breaks & longer scripts: ultra-fast ~2s steerable studio TTS FIRST (zero timeout!),
+    // falling back to multimodal gpt-audio-1.5 if ever needed.
+    const fastHit = await trySpeechEndpointModels(speechAttempts);
+    if (fastHit) return { ...fastHit, fromCache: false };
 
-      const audioUrl = `data:audio/mpeg;base64,${buffer.toString('base64')}`;
-      if (ttsAudioCache.size >= MAX_AUDIO_CACHE_ITEMS) {
-        const oldestKey = ttsAudioCache.keys().next().value;
-        if (oldestKey) ttsAudioCache.delete(oldestKey);
-      }
-      ttsAudioCache.set(cacheKey, { audioUrl, modelUsed: attempt.model, createdAt: Date.now() });
-      return { audioUrl, modelUsed: attempt.model, fromCache: false };
-    } catch (err: any) {
-      lastError = err?.message || String(err);
-      console.warn(`[Chancellor TTS] Model ${attempt.model} (${attempt.voice}) fallback:`, lastError);
-    }
+    const multimodalHit = await tryMultimodalAudioModels(14_000);
+    if (multimodalHit) return { ...multimodalHit, fromCache: false };
+  } else {
+    // Concise welcomes, station IDs & song intros: gpt-audio-1.5 with strict 8.5s bound,
+    // immediately falling back to ~1.5s gpt-4o-mini-tts / tts-1-hd / tts-1.
+    const multimodalHit = await tryMultimodalAudioModels(8_500);
+    if (multimodalHit) return { ...multimodalHit, fromCache: false };
+
+    const fastHit = await trySpeechEndpointModels(speechAttempts);
+    if (fastHit) return { ...fastHit, fromCache: false };
   }
 
   return { audioUrl: null, modelUsed: 'fallback-text', ttsError: lastError || 'OpenAI TTS synthesis unavailable.' };
@@ -583,7 +624,8 @@ export async function POST(request: NextRequest) {
       speed,
       runId,
       runId,
-      Boolean(body.regenerate)
+      Boolean(body.regenerate),
+      segmentType
     );
 
     emitWyresTraceAsync({

@@ -197,12 +197,30 @@ check('Discovery deduplicates tracks & weighted rotation enforces artist separat
   assert.ok(next && next.id !== pool[0].id && next.artistName !== pool[0].artistName);
 });
 
-check('Commercial break scheduler fires strictly after every 3 completed songs (and respects admin settings)', () => {
+check('Commercial break scheduler fires strictly after every 3 completed songs across multi-cycle rotation', () => {
   const cfg = { commercialsEnabled: true, commercialFrequency: 3 };
   assert.equal(shouldTriggerCommercialBreak(0, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(1, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(2, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(3, cfg), true);
+
+  // Simulate full 9-song broadcast cycle: Song 1 -> 2 -> 3 -> Break 1 -> 4 -> 5 -> 6 -> Break 2 -> 7 -> 8 -> 9 -> Break 3
+  let completedSinceBreak = 0;
+  const breakAfterSongs: number[] = [];
+  for (let songNum = 1; songNum <= 9; songNum++) {
+    const breakWillFollowThisSong = shouldTriggerCommercialBreak(completedSinceBreak + 1, cfg);
+    if (breakWillFollowThisSong) {
+      // Song 3, 6, 9 end -> commercial fires immediately & counter resets to 0
+      completedSinceBreak += 1;
+      assert.equal(shouldTriggerCommercialBreak(completedSinceBreak, cfg), true);
+      breakAfterSongs.push(songNum);
+      completedSinceBreak = 0;
+    } else {
+      // Song 1->2, 2->3 crossfade completes -> increment counter
+      completedSinceBreak += 1;
+    }
+  }
+  assert.deepEqual(breakAfterSongs, [3, 6, 9]);
 
   assert.equal(shouldTriggerCommercialBreak(3, { commercialsEnabled: false, commercialFrequency: 3 }), false);
   assert.equal(shouldTriggerCommercialBreak(4, { commercialsEnabled: true, commercialFrequency: 5 }), false);
