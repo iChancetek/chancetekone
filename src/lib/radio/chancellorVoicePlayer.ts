@@ -12,6 +12,8 @@
  *    OpenAI TTS is unconfigured, rate-limited, or temporarily unreachable — NEVER dead silence!
  */
 
+import { toCorsSafeDJAudioUrl } from '@/lib/djchancemix/audioSourceProvider';
+
 // 44-byte minimal silent WAV used solely to unlock HTMLAudioElement inside a click gesture
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
@@ -287,6 +289,8 @@ export async function playChancellorAudioOrFallback(params: {
           activeBlobUrl = blobUrl;
           playableSrc = blobUrl;
         }
+      } else {
+        playableSrc = toCorsSafeDJAudioUrl(rawUrl);
       }
 
       const audioResult = await new Promise<{ ok: boolean; err?: string }>((resolve) => {

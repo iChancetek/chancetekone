@@ -54,6 +54,7 @@ import {
   stopChancellorVoice,
   unlockChancellorAudioInGesture,
 } from '@/lib/radio/chancellorVoicePlayer';
+import { toCorsSafeDJAudioUrl } from '@/lib/djchancemix/audioSourceProvider';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { auth } from '@/lib/firebase/client';
 
@@ -511,7 +512,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
         let reachable = false;
         let statusNote = 'unreachable';
         try {
-          const probe = await fetch(audioUrl, { method: 'HEAD' });
+          const probeUrl = toCorsSafeDJAudioUrl(audioUrl);
+          const probe = await fetch(probeUrl, { method: 'HEAD' });
           reachable = probe.ok;
           statusNote = `HTTP ${probe.status}`;
         } catch {

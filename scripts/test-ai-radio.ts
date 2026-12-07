@@ -32,6 +32,7 @@ import {
   shouldTriggerCommercialBreak,
 } from '../src/lib/radio/chancellorCatalogIntelligence';
 import { sanitizeAiRadioConfig } from '../src/lib/server/aiRadioStore';
+import { toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -245,6 +246,15 @@ check('Config sanitizer safely clamps ranges and preserves station power, TTS & 
   assert.equal(sanitized.welcomeScript, 'Custom Chancellor welcome script.');
   assert.deepEqual(sanitized.disabledStationIds, ['70s-80s']);
   assert.equal(sanitized.stationName, OFFICIAL_RADIO_IDENTITY.stationName);
+});
+
+check('Firebase Storage audio URLs route through same-origin CORS-safe stream proxy', () => {
+  const fbUrl =
+    'https://firebasestorage.googleapis.com/v0/b/spadesworks8.firebasestorage.app/o/media%2Fcatalog%2Faudio%2Ftest.mp3?alt=media&token=abc';
+  const safe = toCorsSafeDJAudioUrl(fbUrl);
+  assert.equal(safe, `/api/djchancemix/stream?url=${encodeURIComponent(fbUrl)}`);
+  assert.equal(toCorsSafeDJAudioUrl('/audio/uploads/local.mp3'), '/audio/uploads/local.mp3');
+  assert.equal(toCorsSafeDJAudioUrl('blob:https://chancetekone.us/123'), 'blob:https://chancetekone.us/123');
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);

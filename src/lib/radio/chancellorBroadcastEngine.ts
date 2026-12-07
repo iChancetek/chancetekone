@@ -32,6 +32,7 @@ import {
 import { MusicCatalogService } from '@/lib/music/MusicCatalogService';
 import { AudioStorageService } from '@/lib/audio/AudioStorageService';
 import { getAuthenticAudioUrl } from '@/lib/music/authenticAudioMap';
+import { toCorsSafeDJAudioUrl } from '@/lib/djchancemix/audioSourceProvider';
 import {
   buildAlbumYearMap,
   buildChancellorQueue,
@@ -146,6 +147,7 @@ class ChancellorBroadcastEngine {
 
   // Automatic Failure Detection & Suppression State
   private suppressedTracks = new Map<string, { until: number; failureCount: number }>();
+  private suppressedAudioUrls = new Map<string, number>();
   private adminDisabledTrackIds = new Set<string>();
   private currentTrackRetries = new Map<string, number>();
   private recentRecoveryEvents: PlaybackRecoveryEvent[] = [];
@@ -284,6 +286,18 @@ class ChancellorBroadcastEngine {
         this.suppressedTracks.delete(id);
       }
     }
+    for (const [url, until] of this.suppressedAudioUrls.entries()) {
+      if (until <= now) {
+        this.suppressedAudioUrls.delete(url);
+      }
+    }
+    if (this.suppressedAudioUrls.size > 0) {
+      for (const track of this.allEligiblePool) {
+        if (this.suppressedAudioUrls.has(track.audioUrl)) {
+          blocked.add(track.id);
+        }
+      }
+    }
     return blocked;
   }
 
@@ -291,6 +305,10 @@ class ChancellorBroadcastEngine {
     this.suppressedTracks.delete(trackId);
     this.adminDisabledTrackIds.delete(trackId);
     this.currentTrackRetries.delete(trackId);
+    const matching = this.allEligiblePool.find((t) => t.id === trackId);
+    if (matching) {
+      this.suppressedAudioUrls.delete(matching.audioUrl);
+    }
     this.refreshEligibleCatalog();
   }
 
@@ -625,17 +643,24 @@ class ChancellorBroadcastEngine {
   }
 
   private async resolvePlayableTrackUrl(track: EligibleRadioTrack): Promise<string> {
-    if (track.audioUrl.startsWith('indexeddb://')) {
-      const resolved = await AudioStorageService.getAudioUrl(track.id);
-      if (resolved) return resolved;
+    const rawUrl = (track.audioUrl || '').trim();
+    if (rawUrl.startsWith('indexeddb://')) {
+      const key = rawUrl.replace('indexeddb://', '').split('?')[0];
+      const resolvedByKey = key ? await AudioStorageService.getAudioUrl(key) : null;
+      if (resolvedByKey) return resolvedByKey;
+      const resolvedById = await AudioStorageService.getAudioUrl(track.id);
+      if (resolvedById) return resolvedById;
     }
     const authentic = getAuthenticAudioUrl({
       id: track.id,
       title: track.title,
       artistName: track.artistName,
-      audioUrl: track.audioUrl,
+      audioUrl: rawUrl,
     });
-    return authentic || track.audioUrl;
+    const candidate = authentic || rawUrl;
+    // Route cross-origin Firebase Storage / GCS URLs through ChanceTEK One's same-origin
+    // CORS-safe streaming proxy (/api/djchancemix/stream) so Web Audio DSP & crossfade never fail CORS
+    return toCorsSafeDJAudioUrl(candidate);
   }
 
   private appendLog(type: BroadcastLogEntry['type'], title: string, detail: string): void {
@@ -1111,6 +1136,19 @@ class ChancellorBroadcastEngine {
     this.recoveryInProgress = true;
     this.stopTickLoop();
 
+    // Immediately detach & release the failing deck so Chrome/Safari cannot re-trigger
+    // duplicate error events or repeated network requests while recovery runs
+    if (this.decks) {
+      const activeDeck = this.decks[this.activeDeckId];
+      activeDeck.audio.onended = null;
+      activeDeck.audio.onerror = null;
+      try {
+        activeDeck.audio.pause();
+        activeDeck.audio.removeAttribute('src');
+        activeDeck.audio.load();
+      } catch { }
+    }
+
     const retriesSoFar = this.currentTrackRetries.get(failedTrack.id) || 0;
 
     // Step 1: Controlled single retry on transient network/decode hiccup
@@ -1135,6 +1173,9 @@ class ChancellorBroadcastEngine {
     const suppressDurationMs = totalFailures >= 2 ? 30 * 60_000 : 10 * 60_000;
     const suppressedUntil = Date.now() + suppressDurationMs;
     this.suppressedTracks.set(failedTrack.id, { until: suppressedUntil, failureCount: totalFailures });
+    if (failedTrack.audioUrl) {
+      this.suppressedAudioUrls.set(failedTrack.audioUrl, suppressedUntil);
+    }
     this.currentTrackRetries.delete(failedTrack.id);
 
     // Ensure failed track is purged from active Up Next queue
