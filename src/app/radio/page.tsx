@@ -307,11 +307,11 @@ function RadioPageInner() {
       <ChancellorRadioStudio />
 
       {/* Collapsible Legacy Multi-Agent Demo Channels (Preserved Additively) */}
-      <div className="pt-4 border-t border-white/10 space-y-4">
+      <div className="pt-2 space-y-4">
         <button
           type="button"
           onClick={() => setShowLegacyChannels((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-neutral-300 hover:text-white transition-all cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-bold text-neutral-300 hover:text-white transition-all cursor-pointer"
         >
           <Radio className="w-3.5 h-3.5 text-brand-gold" />
           <span>{showLegacyChannels ? 'Hide' : 'Show'} Additional Studio Channels</span>
