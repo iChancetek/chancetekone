@@ -42,7 +42,7 @@ export function buildRadioStationShareMetadata(
   const coverUrl =
     snap.isLive && snap.currentTrack?.coverUrl
       ? snap.currentTrack.coverUrl
-      : '/images/genres/rnb-neo-soul.jpg';
+      : '/images/radio/chancellor_studio_hero.jpg';
 
   const shareText = snap.isLive && snap.currentTrack
     ? `Tune in live to ${title} on ChanceTEK One! Now playing "${snap.currentTrack.title}" by ${snap.currentTrack.artistName} — mixed by Chancellor. "${OFFICIAL_RADIO_IDENTITY.tagline}"`

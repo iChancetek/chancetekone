@@ -3,7 +3,7 @@ import { OFFICIAL_RADIO_IDENTITY } from '@/types/aiRadio';
 
 const PRODUCTION_ORIGIN = process.env.NEXT_PUBLIC_APP_URL || 'https://chancetekone.us';
 const RADIO_CANONICAL_URL = `${PRODUCTION_ORIGIN}/radio`;
-const RADIO_OG_IMAGE = `${PRODUCTION_ORIGIN}/images/genres/rnb-neo-soul.jpg`;
+const RADIO_OG_IMAGE = `${PRODUCTION_ORIGIN}/images/radio/chancellor_studio_hero.jpg`;
 
 export const metadata: Metadata = {
   title: `${OFFICIAL_RADIO_IDENTITY.stationNameTitle} — Neo Soul & R&B Hosted by Chancellor`,
