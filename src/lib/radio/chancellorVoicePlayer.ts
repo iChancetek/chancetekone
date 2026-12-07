@@ -27,6 +27,80 @@ let activeCancelResolver: (() => void) | null = null;
 let voicePlayingActive = false;
 let voiceUserPaused = false;
 
+// Desktop-only Pro FM Broadcast Voice Mastering Bus (+6.8 dB makeup gain + vocal clarity EQ + soft limiter)
+// Never enabled on iOS/Android mobile PWAs so native OS background playback is never interrupted!
+let voiceAudioCtx: AudioContext | null = null;
+let voiceSourceNode: MediaElementAudioSourceNode | null = null;
+let voiceGainNode: GainNode | null = null;
+let voiceWebAudioActive = false;
+
+function isMobileOrPwaVoiceEnv(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return true;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isStandalonePwa =
+    Boolean((navigator as any).standalone) ||
+    (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches);
+  return isIOS || isAndroid || isStandalonePwa;
+}
+
+function ensureDesktopVoiceMasteringBus(el: HTMLAudioElement, volume: number, isMuted: boolean): void {
+  if (typeof window === 'undefined' || isMobileOrPwaVoiceEnv()) return;
+  try {
+    if (!voiceAudioCtx) {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      voiceAudioCtx = new AudioCtx({ latencyHint: 'interactive' });
+
+      const highpass = voiceAudioCtx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 75;
+
+      // Subtle warm FM studio vocal presence boost so Chancellor cuts cleanly over music beds
+      const presence = voiceAudioCtx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 2650;
+      presence.Q.value = 1.0;
+      presence.gain.value = 3.0;
+
+      voiceGainNode = voiceAudioCtx.createGain();
+
+      // Smooth broadcast leveling compressor prevents clipping while keeping Chancellor loud & rich
+      const compressor = voiceAudioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 10;
+      compressor.ratio.value = 4.5;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.12;
+
+      voiceSourceNode = voiceAudioCtx.createMediaElementSource(el);
+      voiceSourceNode.connect(highpass);
+      highpass.connect(presence);
+      presence.connect(voiceGainNode);
+      voiceGainNode.connect(compressor);
+      compressor.connect(voiceAudioCtx.destination);
+      voiceWebAudioActive = true;
+    }
+
+    if (voiceAudioCtx.state === 'suspended') {
+      void voiceAudioCtx.resume().catch(() => {});
+    }
+
+    if (voiceGainNode && voiceAudioCtx) {
+      // +6.8 dB broadcast makeup gain (2.2x) compensates for OpenAI TTS (-20 LUFS) vs mastered R&B (-9 LUFS)
+      const targetGain = isMuted ? 0 : Math.min(2.4, Math.max(0.25, volume) * 2.2);
+      voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.025);
+    }
+    el.volume = 1;
+  } catch {
+    voiceWebAudioActive = false;
+  }
+}
+
 function ensureAudioDomHost(): HTMLElement | null {
   if (typeof document === 'undefined' || !document.body) return null;
   let host = document.getElementById('chancetek-ai-radio-audio-host');
@@ -45,6 +119,7 @@ function getSharedVoiceAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null;
   if (!sharedVoiceAudio) {
     const el = document.createElement('audio');
+    el.crossOrigin = 'anonymous';
     el.preload = 'auto';
     (el as any).playsInline = true;
     el.setAttribute('playsinline', 'true');
@@ -79,6 +154,9 @@ export function unlockChancellorAudioInGesture(): void {
   if (typeof window === 'undefined') return;
   const el = getSharedVoiceAudio();
   if (!el) return;
+  if (!isMobileOrPwaVoiceEnv()) {
+    ensureDesktopVoiceMasteringBus(el, 0.9, false);
+  }
   try {
     if (el.paused || !el.src || el.src === SILENT_WAV_DATA_URI) {
       el.muted = true;
@@ -164,8 +242,16 @@ export function stopChancellorVoice(): void {
 }
 
 export function setChancellorVoiceVolume(volume: number, isMuted = false): void {
+  if (voiceWebAudioActive && voiceGainNode && voiceAudioCtx) {
+    const targetGain = isMuted ? 0 : Math.min(2.4, Math.max(0.25, volume) * 2.2);
+    voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.03);
+    if (sharedVoiceAudio) sharedVoiceAudio.volume = 1;
+    return;
+  }
   if (sharedVoiceAudio) {
-    sharedVoiceAudio.volume = isMuted ? 0 : Math.max(0, Math.min(1, volume));
+    // Full broadcast vocal headroom on mobile native audio mode
+    const mobileVol = isMuted ? 0 : Math.min(1, Math.max(volume * 1.25, volume > 0 ? 1.0 : 0));
+    sharedVoiceAudio.volume = mobileVol;
   }
 }
 
@@ -329,7 +415,9 @@ export async function playChancellorAudioOrFallback(params: {
     return { played: false, mode: 'silent' };
   }
 
-  const vol = params.isMuted ? 0 : Math.max(0, Math.min(1, params.volume ?? 0.9));
+  // Keep Chancellor loud & clear against mastered R&B tracks on all platforms
+  const baseVol = Math.max(0, Math.min(1, params.volume ?? 0.9));
+  const vol = params.isMuted ? 0 : Math.min(1, Math.max(baseVol * 1.25, baseVol > 0 ? 1.0 : 0));
   const rawUrl = (params.audioUrl || '').trim();
   const nearEndLead = params.nearEndLeadSec ?? 1.2;
 
@@ -345,6 +433,10 @@ export async function playChancellorAudioOrFallback(params: {
         return;
       }
 
+      if (el === sharedVoiceAudio && !isMobileOrPwaVoiceEnv()) {
+        ensureDesktopVoiceMasteringBus(el, baseVol, Boolean(params.isMuted));
+      }
+
       el.onended = null;
       el.onerror = null;
       el.ontimeupdate = null;
@@ -355,7 +447,7 @@ export async function playChancellorAudioOrFallback(params: {
       voicePlayingActive = true;
       voiceUserPaused = false;
       el.muted = Boolean(params.isMuted);
-      el.volume = vol;
+      el.volume = voiceWebAudioActive && el === sharedVoiceAudio ? 1 : vol;
       el.src = playableSrc;
       el.load();
 
