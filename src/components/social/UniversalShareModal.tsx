@@ -283,6 +283,44 @@ export const UniversalShareModal: React.FC<UniversalShareModalProps> = ({
         </div>
 
         {/* Authentic Media Preview Card */}
+        {meta.id.startsWith('ai-radio-') ? (
+          <div className="rounded-2xl overflow-hidden bg-white/[0.04] border border-brand-gold/35 relative z-10 shadow-xl">
+            <div className="relative w-full aspect-[16/9] bg-[#07060d]">
+              <Image
+                src={resolvedCoverSrc}
+                alt={meta.title}
+                fill
+                className="object-cover"
+                onError={() => setImgError(true)}
+                unoptimized
+              />
+            </div>
+            <div className="p-3.5 space-y-1.5 bg-gradient-to-b from-[#0d0a18] to-[#08060f]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-brand-gold/20 text-brand-gold border border-brand-gold/40 shrink-0">
+                  {meta.typeLabel}
+                </span>
+                {meta.metadataBadges.map((badge, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/10 text-neutral-300 border border-white/10 shrink-0"
+                  >
+                    {badge}
+                  </span>
+                ))}
+              </div>
+              <h4 className="font-extrabold text-white text-sm sm:text-base truncate" title={meta.title}>
+                {meta.title}
+              </h4>
+              <p className="text-xs font-semibold text-brand-gold truncate" title={meta.creator}>
+                {meta.creator}
+              </p>
+              <p className="text-[11px] text-neutral-400 line-clamp-2 leading-relaxed" title={meta.description}>
+                {meta.description}
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center gap-4 relative z-10 shadow-inner">
           <div
             className={`relative rounded-2xl overflow-hidden border border-brand-gold/40 shrink-0 bg-neutral-900 shadow-xl ${
@@ -332,6 +370,7 @@ export const UniversalShareModal: React.FC<UniversalShareModalProps> = ({
             </p>
           </div>
         </div>
+        )}
 
         {/* Mobile/Device Native Share Sheet (1-Tap Share to Messenger, Messages, Famio, WhatsApp, etc.) */}
         {supportsNativeShare && (

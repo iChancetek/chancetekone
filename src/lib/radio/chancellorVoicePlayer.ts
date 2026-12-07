@@ -152,6 +152,12 @@ function getSharedVoiceAudio(): HTMLAudioElement | null {
  */
 export function unlockChancellorAudioInGesture(): void {
   if (typeof window === 'undefined') return;
+  try {
+    const navAny = navigator as any;
+    if (navAny?.audioSession && navAny.audioSession.type !== 'playback') {
+      navAny.audioSession.type = 'playback';
+    }
+  } catch { }
   const el = getSharedVoiceAudio();
   if (!el) return;
   if (!isMobileOrPwaVoiceEnv()) {
@@ -299,6 +305,108 @@ export function dataUriToBlobUrl(dataUri: string): string | null {
     }
     const blob = new Blob([bytes], { type: mime });
     return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+function encodeMonoWavBlob(samples: Float32Array, sampleRate: number): Blob {
+  const numSamples = samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-0.96, Math.min(0.96, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/**
+ * Offline FM broadcast vocal mastering for Mobile/iOS native <audio> playback:
+ * Boosts OpenAI TTS (-20 LUFS) by +8.3 dB with a +3.5 dB @ 2.65 kHz presence lift and soft
+ * brickwall leveling compressor inside OfflineAudioContext (~25ms, NEVER touches live AudioContext
+ * so iOS/Android background screen-switching remains 100% bulletproof!).
+ */
+async function buildBroadcastBoostedMobileBlobUrl(rawSrc: string): Promise<string | null> {
+  if (typeof window === 'undefined' || !isMobileOrPwaVoiceEnv()) return null;
+  const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+  if (!OfflineCtx) return null;
+
+  try {
+    let arrayBuf: ArrayBuffer;
+    if (rawSrc.startsWith('data:audio/')) {
+      const commaIdx = rawSrc.indexOf(',');
+      if (commaIdx < 0) return null;
+      const binary = atob(rawSrc.slice(commaIdx + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      arrayBuf = bytes.buffer;
+    } else if (rawSrc.startsWith('blob:')) {
+      const res = await fetch(rawSrc);
+      arrayBuf = await res.arrayBuffer();
+    } else {
+      return null;
+    }
+
+    const decodeCtx = new OfflineCtx(1, 1, 24000);
+    const decoded: AudioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+    if (!decoded || decoded.length < 100) return null;
+
+    const renderCtx = new OfflineCtx(1, decoded.length, decoded.sampleRate);
+    const src = renderCtx.createBufferSource();
+    src.buffer = decoded;
+
+    const highpass = renderCtx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 80;
+
+    const presence = renderCtx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2650;
+    presence.Q.value = 1.0;
+    presence.gain.value = 3.5;
+
+    const boost = renderCtx.createGain();
+    boost.gain.value = 2.6;
+
+    const limiter = renderCtx.createDynamicsCompressor();
+    limiter.threshold.value = -10;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.08;
+
+    src.connect(highpass);
+    highpass.connect(presence);
+    presence.connect(boost);
+    boost.connect(limiter);
+    limiter.connect(renderCtx.destination);
+    src.start(0);
+
+    const rendered: AudioBuffer = await renderCtx.startRendering();
+    const channelData = rendered.getChannelData(0);
+    const wavBlob = encodeMonoWavBlob(channelData, rendered.sampleRate);
+    return URL.createObjectURL(wavBlob);
   } catch {
     return null;
   }
@@ -533,14 +641,30 @@ export async function playChancellorAudioOrFallback(params: {
       let playableSrc = rawUrl;
       const isDataUri = rawUrl.startsWith('data:audio/');
       const isPredecodedBlob = rawUrl.startsWith('blob:');
-      if (isDataUri) {
-        const blobUrl = dataUriToBlobUrl(rawUrl);
-        if (blobUrl) {
-          activeBlobUrl = blobUrl;
-          playableSrc = blobUrl;
+
+      // On mobile/iOS native audio mode, apply fast offline FM broadcast loudness mastering (+8.3 dB)
+      // so Chancellor cuts boldly and clearly right over the beginning of playing songs!
+      if ((isDataUri || isPredecodedBlob) && isMobileOrPwaVoiceEnv()) {
+        const boostedUrl = await Promise.race([
+          buildBroadcastBoostedMobileBlobUrl(rawUrl),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+        if (boostedUrl) {
+          activeBlobUrl = boostedUrl;
+          playableSrc = boostedUrl;
         }
-      } else if (!isPredecodedBlob) {
-        playableSrc = toCorsSafeDJAudioUrl(rawUrl);
+      }
+
+      if (playableSrc === rawUrl) {
+        if (isDataUri) {
+          const blobUrl = dataUriToBlobUrl(rawUrl);
+          if (blobUrl) {
+            activeBlobUrl = blobUrl;
+            playableSrc = blobUrl;
+          }
+        } else if (!isPredecodedBlob) {
+          playableSrc = toCorsSafeDJAudioUrl(rawUrl);
+        }
       }
 
       let audioResult = await attemptPlayOnElement(primaryEl, playableSrc, myToken);

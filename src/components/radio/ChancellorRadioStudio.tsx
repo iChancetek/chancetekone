@@ -31,6 +31,8 @@ import {
   Share2,
   Waves,
   Headphones,
+  UserPlus,
+  Lock,
 } from 'lucide-react';
 import {
   AiRadioConfig,
@@ -47,6 +49,13 @@ import { buildRadioStationShareMetadata } from '@/lib/radio/radioShareMeta';
 import { AudioStorageService } from '@/lib/audio/AudioStorageService';
 import { usePlayer } from '@/lib/player/PlayerContext';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { AuthModal } from '@/components/auth/AuthModal';
+import {
+  clearGuestSharedSession,
+  GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
+  GUEST_RADIO_SIGNUP_GATE_MESSAGE,
+  markSharedRadioArrival,
+} from '@/lib/auth/guestPreviewGate';
 import { ReactionButtons } from '@/components/social/ReactionButtons';
 import { UniversalDiscussionModal } from '@/components/social/UniversalDiscussionModal';
 import { UniversalShareModal } from '@/components/social/UniversalShareModal';
@@ -94,7 +103,8 @@ const SafeRadioThumb: React.FC<{ src?: string; alt: string; className?: string }
 
 export const ChancellorRadioStudio: React.FC = () => {
   const { pause: pauseCatalogPlayer } = usePlayer();
-  const { isAdmin } = useAuth();
+  const { isAdmin, profile, user, loading: authLoading } = useAuth();
+  const isAuthenticated = Boolean(profile || user || isAdmin);
   const engine = useMemo(() => getChancellorBroadcastEngine(), []);
 
   const [snap, setSnap] = useState<ChancellorBroadcastSnapshot>(() => engine.getSnapshot());
@@ -104,10 +114,27 @@ export const ChancellorRadioStudio: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'up-next' | 'log' | 'pool'>('up-next');
   const [showDiscussion, setShowDiscussion] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showGuestSignupModal, setShowGuestSignupModal] = useState(false);
   const [commentCount, setCommentCount] = useState(0);
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
   const [hydratedCoverUrl, setHydratedCoverUrl] = useState<string>('');
   const [coverFailed, setCoverFailed] = useState(false);
+
+  // Sync authentication status into broadcast engine once AuthContext resolves
+  useEffect(() => {
+    if (authLoading) return;
+    engine.setListenerAuthenticated(isAuthenticated);
+    if (isAuthenticated) {
+      setShowGuestSignupModal(false);
+    }
+  }, [engine, isAuthenticated, authLoading]);
+
+  // Automatically surface the Sign-Up modal when a guest completes their 3rd free song
+  useEffect(() => {
+    if (!authLoading && !isAuthenticated && snap.phase === 'guest-gate') {
+      setShowGuestSignupModal(true);
+    }
+  }, [authLoading, isAuthenticated, snap.phase]);
 
   useEffect(() => {
     engine.registerExternalPauseHook(() => {
@@ -117,17 +144,21 @@ export const ChancellorRadioStudio: React.FC = () => {
     });
     engine.init();
 
-    // Honor shared station deep-link query param (?station=70s-80s | 90s-2000s | all-eras)
+    // Honor shared station deep-link query params (?station=70s-80s | 90s-2000s | all-eras & ?shared=1)
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
         const sharedStation = params.get('station');
+        const arrivedShared = params.get('shared') === '1' || params.get('from') === 'shared';
         if (
           sharedStation === 'all-eras' ||
           sharedStation === '70s-80s' ||
           sharedStation === '90s-2000s'
         ) {
           engine.selectStation(sharedStation);
+        }
+        if (arrivedShared) {
+          markSharedRadioArrival(sharedStation || 'all-eras');
         }
       } catch { }
     }
@@ -249,6 +280,12 @@ export const ChancellorRadioStudio: React.FC = () => {
           dot: 'bg-amber-300',
           cls: 'bg-amber-500/20 border-amber-400/60 text-amber-200',
         };
+      case 'guest-gate':
+        return {
+          label: snap.chancellorSpeaking ? 'ON AIR · CHANCELLOR INVITE' : 'FREE PREVIEW COMPLETE',
+          dot: 'bg-brand-gold',
+          cls: 'bg-brand-gold/20 border-brand-gold/70 text-[#ffe68a]',
+        };
       case 'welcome':
       case 'dj-intro':
         return {
@@ -346,6 +383,29 @@ export const ChancellorRadioStudio: React.FC = () => {
                 <span className="text-white/30">|</span>
                 <span className="text-white/90">{snap.activeStation.shortName}</span>
               </span>
+
+              {!authLoading && !isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => setShowGuestSignupModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-brand-purple/30 hover:bg-brand-purple/45 border border-brand-gold/50 text-[#ffe68a] text-[10px] font-mono font-black uppercase tracking-wider backdrop-blur-md cursor-pointer transition-all"
+                  title="Create a free ChanceTEK One account for unlimited 24/7 AI Internet Radio"
+                >
+                  {snap.guestPreview.limitReached ? (
+                    <>
+                      <Lock className="w-3 h-3 text-brand-gold" />
+                      <span>3/3 Free Songs Used · Create Account</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-3 h-3 text-brand-gold" />
+                      <span>
+                        Free Preview · {snap.guestPreview.songsRemaining}/{snap.guestPreview.maxSongs} Songs Left
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -801,6 +861,40 @@ export const ChancellorRadioStudio: React.FC = () => {
           })}
         </div>
       </section>
+
+      {/* Shared AI Radio 3-Song Guest Sign-Up Callout Banner */}
+      {!authLoading && !isAuthenticated && (snap.phase === 'guest-gate' || snap.guestPreview.limitReached) && (
+        <div className="relative overflow-hidden p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#1d1236] via-[#120b24] to-[#0a0814] border-2 border-brand-gold/65 shadow-[0_20px_60px_-15px_rgba(245,195,68,0.3)] flex flex-col md:flex-row items-center gap-5">
+          <div className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-brand-gold shrink-0 shadow-xl bg-[#07060d]">
+            <Image
+              src="/images/radio/chancellor_dj_avatar.jpg?v=2"
+              alt="DJ Chancellor"
+              fill
+              unoptimized
+              className="object-cover object-top"
+            />
+          </div>
+          <div className="flex-1 text-center md:text-left space-y-1.5">
+            <p className="text-[10px] font-mono font-black uppercase tracking-[0.22em] text-brand-gold">
+              DJ Chancellor · Free 3-Song Preview Complete
+            </p>
+            <p className="text-sm sm:text-base font-extrabold text-white leading-snug">
+              {GUEST_RADIO_SIGNUP_GATE_MESSAGE}
+            </p>
+            <p className="text-xs text-neutral-300 italic">
+              &ldquo;{GUEST_RADIO_SIGNUP_ANNOUNCEMENT}&rdquo;
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowGuestSignupModal(true)}
+            className="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-gradient-to-r from-[#ffea85] via-brand-gold to-amber-500 text-black text-xs font-black uppercase tracking-wider shadow-[0_10px_35px_rgba(245,195,68,0.5)] hover:scale-[1.03] active:scale-[0.98] transition-all shrink-0 cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Create Free Account</span>
+          </button>
+        </div>
+      )}
 
       {/* ── Graceful Status Banners (Offline · Station Switch · Recovery · Error) ── */}
       {!snap.stationOnline && (
@@ -1408,6 +1502,21 @@ export const ChancellorRadioStudio: React.FC = () => {
         isOpen={showShareModal}
         onClose={() => setShowShareModal(false)}
         meta={shareMeta}
+      />
+
+      {/* Free Account Sign-Up Modal triggered after a guest's 3 free AI Radio songs */}
+      <AuthModal
+        isOpen={showGuestSignupModal}
+        onClose={() => setShowGuestSignupModal(false)}
+        title="Continue Listening on ChanceTEK One"
+        description={GUEST_RADIO_SIGNUP_GATE_MESSAGE}
+        initialTab="signup"
+        onSuccess={() => {
+          clearGuestSharedSession();
+          engine.setListenerAuthenticated(true);
+          setShowGuestSignupModal(false);
+          void engine.turnOn();
+        }}
       />
     </div>
   );

@@ -15,6 +15,7 @@ import {
   VerifiedWeatherReport,
 } from '@/types/aiRadio';
 import { formatLiveWelcomeScript } from '@/lib/radio/chancellorCatalogIntelligence';
+import { GUEST_RADIO_SIGNUP_ANNOUNCEMENT } from '@/lib/auth/guestPreviewGate';
 import {
   emitWyresTraceAsync,
   generateWyresId,
@@ -103,6 +104,7 @@ type ChancellorSegmentType =
   | 'song-intro'
   | 'station-id'
   | 'commercial-break'
+  | 'guest-signup-gate'
   | 'recovery'
   | 'preview-voice';
 
@@ -145,6 +147,10 @@ function buildChancellorScript(params: {
 
   if (params.segmentType === 'recovery') {
     return "We're experiencing a brief interruption. Stay with me while I get the music flowing again.";
+  }
+
+  if (params.segmentType === 'guest-signup-gate') {
+    return GUEST_RADIO_SIGNUP_ANNOUNCEMENT;
   }
 
   if (params.segmentType === 'station-id') {
@@ -313,11 +319,12 @@ async function synthesizeChancellorVoice(
   const cleanInput = script.trim().slice(0, 900);
   if (!cleanInput) return { audioUrl: null, modelUsed: 'none' };
 
-  // Full multi-part commercial breaks (commercial + weather + news + song handoff) are 500–900 chars.
-  // Routing long commercial breaks directly through OpenAI's fast steerable `gpt-4o-mini-tts`
-  // (honors full vocal instructions + exact `speed` in ~2s instead of 13–18s on multimodal chat)
-  // eliminates client timeout failures so commercials ALWAYS play audibly after every 3rd song!
-  const preferFastSteerableTts = segmentType === 'commercial-break' || cleanInput.length > 340;
+  // Full multi-part commercial breaks & guest sign-up announcements route directly through
+  // OpenAI's fast steerable `gpt-4o-mini-tts` (~2s instead of 13–18s) so they ALWAYS play audibly!
+  const preferFastSteerableTts =
+    segmentType === 'commercial-break' ||
+    segmentType === 'guest-signup-gate' ||
+    cleanInput.length > 340;
 
   const cacheKey = crypto
     .createHash('sha1')

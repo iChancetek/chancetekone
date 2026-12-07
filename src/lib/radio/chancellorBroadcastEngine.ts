@@ -62,6 +62,14 @@ import {
   stopChancellorVoice,
   unlockChancellorAudioInGesture,
 } from './chancellorVoicePlayer';
+import {
+  clearGuestSharedSession,
+  getSharedRadioPreviewState,
+  GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
+  GUEST_RADIO_SIGNUP_GATE_MESSAGE,
+  MAX_GUEST_RADIO_SONGS,
+  recordGuestRadioSongCompleted,
+} from '@/lib/auth/guestPreviewGate';
 
 const LISTENER_PREFS_KEY = 'chancetek_ai_radio_listener_prefs_v1';
 const ZERO_SPECTRUM = new Array<number>(24).fill(0);
@@ -240,6 +248,14 @@ class ChancellorBroadcastEngine {
   private preparedSongIntro: { forTrackId: string; body: any } | null = null;
   private prepareSongIntroForId: string | null = null;
   private prepareSongIntroPromise: Promise<any | null> | null = null;
+  private preparedGuestGateAudio: {
+    script: string;
+    audioUrl: string | null;
+    predecodedBlobUrl: string | null;
+    modelUsed: string | null;
+  } | null = null;
+  private prepareGuestGatePromise: Promise<void> | null = null;
+  private listenerAuthenticated = true;
   private activeCrossfade: ActiveCrossfadeState | null = null;
 
   // Real-Time Stall & Progress Watchdog
@@ -268,6 +284,7 @@ class ChancellorBroadcastEngine {
   private consecutiveErrors = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private bgResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private duckAnimTimer: ReturnType<typeof setTimeout> | null = null;
   private externalPauseHook: (() => void) | null = null;
   private listeners = new Set<SnapshotListener>();
   private catalogUnsub: (() => void) | null = null;
@@ -336,9 +353,7 @@ class ChancellorBroadcastEngine {
       }
 
       // Resume active music deck (and incoming deck if mid-15s crossfade!)
-      // On iOS, never fight an intentional music yield while Chancellor is actively speaking!
-      const iosYieldingForVoice = this.iosNativeAudioMode && this.chancellorSpeaking;
-      if (this.decks && !iosYieldingForVoice && (this.phase === 'playing' || this.phase === 'crossfading')) {
+      if (this.decks && (this.phase === 'playing' || this.phase === 'crossfading' || this.phase === 'welcome')) {
         const active = this.decks[this.activeDeckId];
         if (active.track && active.audio.src && !active.audio.ended && active.audio.paused) {
           void active.audio.play().catch(() => { });
@@ -357,10 +372,7 @@ class ChancellorBroadcastEngine {
       this.bgResumeTimer = setTimeout(() => {
         if (!this.listenerPowerOn || this.phase === 'paused' || !this.decks) return;
         if (this.chancellorSpeaking) keepChancellorVoiceAliveInBackground();
-        if (
-          !(this.iosNativeAudioMode && this.chancellorSpeaking) &&
-          (this.phase === 'playing' || this.phase === 'crossfading')
-        ) {
+        if (this.phase === 'playing' || this.phase === 'crossfading' || this.phase === 'welcome') {
           const active = this.decks[this.activeDeckId];
           if (active.track && active.audio.src && !active.audio.ended && active.audio.paused) {
             void active.audio.play().catch(() => { });
@@ -568,14 +580,53 @@ class ChancellorBroadcastEngine {
         URL.revokeObjectURL(this.preparedBreak.predecodedBlobUrl);
       } catch { }
     }
+    if (this.preparedGuestGateAudio?.predecodedBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.preparedGuestGateAudio.predecodedBlobUrl);
+      } catch { }
+    }
     this.preparedBreak = null;
     this.prepareBreakInFlightForId = null;
     this.prepareBreakPromise = null;
     this.preparedSongIntro = null;
     this.prepareSongIntroForId = null;
     this.prepareSongIntroPromise = null;
+    this.preparedGuestGateAudio = null;
+    this.prepareGuestGatePromise = null;
     this.preloadedNext = null;
     this.preloadNextInFlightForId = null;
+  }
+
+  /**
+   * Synchronizes the listener's authentication state from AuthContext.
+   * - Authenticated members/admins receive unlimited 24/7 radio playback.
+   * - Unauthenticated visitors (e.g. arriving from a shared radio link) receive 3 free songs,
+   *   followed immediately by DJ Chancellor's spoken invitation to create a free ChanceTEK One account.
+   */
+  public setListenerAuthenticated(isAuthenticated: boolean): void {
+    const prev = this.listenerAuthenticated;
+    this.listenerAuthenticated = isAuthenticated;
+    if (isAuthenticated) {
+      clearGuestSharedSession();
+      if (this.phase === 'guest-gate') {
+        this.phase = this.config.stationEnabled ? 'off' : 'offline';
+        this.statusNotice = null;
+        this.errorMessage = null;
+      }
+    }
+    if (prev !== isAuthenticated) {
+      this.emit();
+    }
+  }
+
+  private isGuestPreviewEnforced(): boolean {
+    return !this.listenerAuthenticated;
+  }
+
+  private shouldTriggerGuestSignupGateAfterCurrentSong(): boolean {
+    if (!this.isGuestPreviewEnforced()) return false;
+    const state = getSharedRadioPreviewState();
+    return state.songsCompleted + 1 >= MAX_GUEST_RADIO_SONGS;
   }
 
   private getUnlockedVoiceFallbackAudio(): HTMLAudioElement | null {
@@ -783,7 +834,6 @@ class ChancellorBroadcastEngine {
           this.phase !== 'off' &&
           this.phase !== 'offline' &&
           !this.crossfadeInProgress &&
-          !(this.iosNativeAudioMode && this.chancellorSpeaking) &&
           !audio.ended &&
           audio.src &&
           audio.src !== SILENT_WAV_DATA_URI &&
@@ -955,12 +1005,58 @@ class ChancellorBroadcastEngine {
   }
 
   private setMusicDuck(multiplier: number): void {
+    if (this.duckAnimTimer) {
+      clearTimeout(this.duckAnimTimer);
+      this.duckAnimTimer = null;
+    }
     this.duckMultiplier = Math.max(0.08, Math.min(1, multiplier));
     if (this.webAudioActive && this.voicePocketEq && this.audioCtx) {
       const pocketDb = this.duckMultiplier < 0.5 ? -7.5 : 0;
-      this.voicePocketEq.gain.setTargetAtTime(pocketDb, this.audioCtx.currentTime, 0.08);
+      const eqTau = this.duckMultiplier < 0.5 ? 0.08 : 0.25;
+      this.voicePocketEq.gain.setTargetAtTime(pocketDb, this.audioCtx.currentTime, eqTau);
     }
     this.syncOutputVolume();
+  }
+
+  /**
+   * Smoothly lowers the playing song underneath DJ Chancellor's announcement (down-ramp ~280ms)
+   * and smoothly swells the music right back up to 100% (~1000ms) once the announcement finishes!
+   */
+  private animateMusicDuckTo(target: number, durationMs = 950): void {
+    const clampedTarget = Math.max(0.08, Math.min(1, target));
+    if (this.duckAnimTimer) {
+      clearTimeout(this.duckAnimTimer);
+      this.duckAnimTimer = null;
+    }
+
+    if (this.webAudioActive && this.masterGain && this.audioCtx) {
+      this.duckMultiplier = clampedTarget;
+      const effective = this.isMuted ? 0 : this.volume * clampedTarget;
+      const tau = Math.max(0.04, durationMs / 3500);
+      this.masterGain.gain.setTargetAtTime(effective, this.audioCtx.currentTime, tau);
+      if (this.voicePocketEq) {
+        this.voicePocketEq.gain.setTargetAtTime(clampedTarget < 0.5 ? -7.5 : 0, this.audioCtx.currentTime, tau);
+      }
+      setChancellorVoiceVolume(this.volume, this.isMuted);
+      return;
+    }
+
+    // Native mobile/Android smooth wall-clock volume fader
+    const startVal = this.duckMultiplier;
+    const startMs = Date.now();
+    const totalMs = Math.max(80, durationMs);
+    const step = () => {
+      const p = Math.min(1, (Date.now() - startMs) / totalMs);
+      const s = p * p * (3 - 2 * p);
+      this.duckMultiplier = startVal + (clampedTarget - startVal) * s;
+      this.syncOutputVolume();
+      if (p < 1) {
+        this.duckAnimTimer = setTimeout(step, 40);
+      } else {
+        this.duckAnimTimer = null;
+      }
+    };
+    step();
   }
 
   private async resolvePlayableTrackUrl(track: EligibleRadioTrack): Promise<string> {
@@ -1081,6 +1177,18 @@ class ChancellorBroadcastEngine {
       return;
     }
 
+    // Shared AI Radio 3-Song Guest Preview Gate: if an unauthenticated visitor has already
+    // enjoyed their 3 free songs, have DJ Chancellor announce account creation instead of Song 4.
+    if (this.isGuestPreviewEnforced() && getSharedRadioPreviewState().limitReached) {
+      const gateToken = ++this.sessionToken;
+      this.externalPauseHook?.();
+      this.ensureWebAudioGraph();
+      this.stopTickLoop();
+      this.stopAllAudioElements();
+      await this.runGuestSignupGate(gateToken, false);
+      return;
+    }
+
     this.externalPauseHook?.();
     this.ensureWebAudioGraph();
 
@@ -1132,7 +1240,7 @@ class ChancellorBroadcastEngine {
       `Hosted by Chancellor · Opening with "${openingTrack.title}" by ${openingTrack.artistName}`
     );
 
-    // Pre-buffer Song 1 immediately IN PARALLEL so there is ZERO gap when Welcome finishes!
+    // Pre-buffer Song 1 immediately IN PARALLEL so Song 1 starts playing right underneath Welcome!
     const preloadedOpeningUrlPromise = this.resolvePlayableTrackUrl(openingTrack).then((url) => {
       if (this.decks && this.sessionToken === token && url) {
         const d = this.decks[this.activeDeckId];
@@ -1144,59 +1252,48 @@ class ChancellorBroadcastEngine {
       return url;
     });
 
-    let song1AlreadyStarted = false;
-    const startOpeningTrackNow = (fadeIn: boolean) => {
-      if (song1AlreadyStarted || this.sessionToken !== token || !this.listenerPowerOn) return;
-      song1AlreadyStarted = true;
-      // Keep Song 1 softly ducked until Chancellor finishes his closing word!
-      if (fadeIn && this.chancellorSpeaking) {
-        this.setMusicDuck(0.12);
-      }
-      void preloadedOpeningUrlPromise.then((url) => {
-        if (this.sessionToken !== token || !this.listenerPowerOn) return;
-        void this.playTrackOnActiveDeck(openingTrack, token, fadeIn, url);
-      });
-    };
-
     if (this.config.welcomeEnabled && this.config.ttsEnabled) {
-      this.phase = 'welcome';
+      // Start Song 1 playing right away at lowered bed volume so DJ Chancellor's Welcome
+      // plays directly over the beginning of Song 1, then smoothly swell Song 1 back up to 100%!
+      this.setMusicDuck(0.09);
       this.chancellorSpeaking = true;
       this.chancellorSegmentLabel = `Chancellor — Station Welcome (${stationDef.shortName})`;
       this.lastAnnouncedTrackId = openingTrack.id;
       this.updateMediaSession(openingTrack);
-      this.emit();
 
-      await this.speakChancellorSegment(
-        token,
-        {
-          segmentType: 'station-welcome',
-          stationId: this.activeStationId,
-          upcomingTrack: {
-            title: openingTrack.title,
-            artistName: openingTrack.artistName,
-            albumTitle: openingTrack.albumTitle,
-            genre: openingTrack.subgenre,
-          },
-        },
-        {
-          // On iOS (where audio.volume cannot duck), launch right at final breath (0.25s);
-          // on Desktop/Android, gently cue ducked music bed 0.9s before closing word.
-          nearEndLeadSec: this.iosNativeAudioMode ? 0.25 : 0.9,
-          onNearEnd: () => startOpeningTrackNow(true),
-        }
-      );
-      if (this.sessionToken === token) {
-        this.setMusicDuck(1);
-      }
-    } else {
-      this.emit();
-    }
-
-    if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-    if (!song1AlreadyStarted) {
       const openingUrl = await preloadedOpeningUrlPromise;
-      await this.playTrackOnActiveDeck(openingTrack, token, false, openingUrl);
+      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+
+      await this.playTrackOnActiveDeck(openingTrack, token, true, openingUrl, true);
+      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+
+      this.phase = 'welcome';
+      this.chancellorSpeaking = true;
+      this.emit();
+
+      await this.speakChancellorSegment(token, {
+        segmentType: 'station-welcome',
+        stationId: this.activeStationId,
+        upcomingTrack: {
+          title: openingTrack.title,
+          artistName: openingTrack.artistName,
+          albumTitle: openingTrack.albumTitle,
+          genre: openingTrack.subgenre,
+        },
+      });
+
+      if (this.sessionToken === token && this.listenerPowerOn && this.config.stationEnabled) {
+        this.phase = 'playing';
+        this.chancellorSpeaking = false;
+        this.animateMusicDuckTo(1, 1050);
+        this.emit();
+      }
+      return;
     }
+
+    const openingUrl = await preloadedOpeningUrlPromise;
+    if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+    await this.playTrackOnActiveDeck(openingTrack, token, false, openingUrl);
   }
 
   public turnOff(): void {
@@ -1206,6 +1303,10 @@ class ChancellorBroadcastEngine {
     if (this.bgResumeTimer) {
       clearTimeout(this.bgResumeTimer);
       this.bgResumeTimer = null;
+    }
+    if (this.duckAnimTimer) {
+      clearTimeout(this.duckAnimTimer);
+      this.duckAnimTimer = null;
     }
     this.clearPreparedBuffers();
     this.stopAllAudioElements(true);
@@ -1286,6 +1387,25 @@ class ChancellorBroadcastEngine {
 
   public async skipTrack(): Promise<void> {
     if (!this.listenerPowerOn || !this.config.stationEnabled || !this.decks) return;
+
+    // Count meaningful listens (>= 35s played) toward the 3-song guest preview so skipping at 95%
+    // cannot bypass the shared radio preview limit.
+    if (this.isGuestPreviewEnforced()) {
+      const activeDeck = this.decks[this.activeDeckId];
+      const playedSec = activeDeck?.audio?.currentTime || 0;
+      if (playedSec >= 35 && this.currentTrack) {
+        recordGuestRadioSongCompleted(this.currentTrack.id, this.activeStationId);
+      }
+      if (getSharedRadioPreviewState().limitReached) {
+        const gateToken = ++this.sessionToken;
+        this.stopTickLoop();
+        this.clearPreparedBuffers();
+        this.stopAllAudioElements();
+        await this.runGuestSignupGate(gateToken, false);
+        return;
+      }
+    }
+
     const token = ++this.sessionToken;
     this.stopTickLoop();
     this.clearPreparedBuffers();
@@ -1422,7 +1542,8 @@ class ChancellorBroadcastEngine {
     track: EligibleRadioTrack,
     token: number,
     fadeIn: boolean,
-    preResolvedUrl?: string
+    preResolvedUrl?: string,
+    preserveSpeakingState = false
   ): Promise<void> {
     if (!this.decks || this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) {
       return;
@@ -1441,13 +1562,15 @@ class ChancellorBroadcastEngine {
     this.crossfadeInProgress = false;
     this.activeCrossfade = null;
     this.recoveryInProgress = false;
-    if (!fadeIn) {
+    if (!fadeIn && !preserveSpeakingState) {
       this.chancellorSpeaking = false;
       this.activeCommercialTitle = null;
     }
     this.pendingStationNotice = null;
     this.statusNotice = null;
-    this.phase = 'playing';
+    if (!preserveSpeakingState) {
+      this.phase = 'playing';
+    }
     this.errorMessage = null;
     this.lastObservedCurrentTime = -1;
     this.lastProgressChangeMs = Date.now();
@@ -1843,7 +1966,11 @@ class ChancellorBroadcastEngine {
   }
 
   private onBroadcastTick(): void {
-    if (!this.decks || !this.listenerPowerOn || (this.phase !== 'playing' && this.phase !== 'crossfading')) {
+    if (
+      !this.decks ||
+      !this.listenerPowerOn ||
+      (this.phase !== 'playing' && this.phase !== 'crossfading' && this.phase !== 'welcome')
+    ) {
       return;
     }
 
@@ -1888,10 +2015,10 @@ class ChancellorBroadcastEngine {
         : deck.track.duration;
     const remaining = Math.max(0, dur - cur);
 
-    const breakWillFollowThisSong = shouldTriggerCommercialBreak(
-      this.completedSongsSinceBreak + 1,
-      this.config
-    );
+    const guestGateWillFollowThisSong = this.shouldTriggerGuestSignupGateAfterCurrentSong();
+    const breakWillFollowThisSong =
+      !guestGateWillFollowThisSong &&
+      shouldTriggerCommercialBreak(this.completedSongsSinceBreak + 1, this.config);
 
     const xfadeSec = Math.max(0, Math.min(25, this.config.crossfadeSeconds ?? 15));
     const preloadTrigger = Math.max(
@@ -1901,8 +2028,11 @@ class ChancellorBroadcastEngine {
 
     // 1. Proactive Zero-Gap Preparation (~45s remaining on Song 3, ~27s remaining on Songs 1 & 2)
     if (remaining <= preloadTrigger && remaining > 2.5 && !this.trackCompletionLocked && !this.recoveryInProgress) {
-      if (breakWillFollowThisSong) {
-        // Song 3: pre-synthesize the Commercial Break + pre-load Song 4 BEFORE Song 3 ends!
+      if (guestGateWillFollowThisSong) {
+        // Unauthenticated Guest Song 3: pre-synthesize DJ Chancellor's spoken Sign-Up Invitation!
+        void this.prepareGuestSignupGateAnnouncement(this.sessionToken);
+      } else if (breakWillFollowThisSong) {
+        // Signed-in Member Song 3: pre-synthesize the Commercial Break + pre-load Song 4 BEFORE Song 3 ends!
         void this.prepareUpcomingCommercialBreak(deck.track.id, this.sessionToken);
       } else {
         // Song 1 / Song 2: pre-load the next song onto standby deck BEFORE the 15s mix point!
@@ -1910,7 +2040,20 @@ class ChancellorBroadcastEngine {
       }
     }
 
-    // 2. Song 3 -> Commercial Break ZERO-GAP Seamless Launch (fade final 2.4s tail straight into pre-buffered commercial!)
+    // 2A. Guest Song 3 -> ZERO-GAP Seamless Handoff into DJ Chancellor's Spoken Sign-Up Announcement!
+    if (
+      guestGateWillFollowThisSong &&
+      !this.trackCompletionLocked &&
+      !this.recoveryInProgress &&
+      dur > 10 &&
+      remaining <= COMMERCIAL_OUTRO_BLEND_SEC &&
+      remaining > 0.15
+    ) {
+      void this.triggerSeamlessGuestGateAtSongTail(this.sessionToken, deck);
+      return;
+    }
+
+    // 2B. Member Song 3 -> Commercial Break ZERO-GAP Seamless Launch (fade final 2.4s tail straight into pre-buffered commercial!)
     if (
       breakWillFollowThisSong &&
       !this.trackCompletionLocked &&
@@ -1925,6 +2068,7 @@ class ChancellorBroadcastEngine {
 
     // 3. Song -> Song 15-Second Continuous DJ Mix & Blend!
     if (
+      !guestGateWillFollowThisSong &&
       !breakWillFollowThisSong &&
       !this.crossfadeInProgress &&
       !this.trackCompletionLocked &&
@@ -1989,6 +2133,189 @@ class ChancellorBroadcastEngine {
     await this.runCommercialBreak(token, true);
   }
 
+  /**
+   * Proactively pre-synthesizes DJ Chancellor's spoken Sign-Up Invitation while a guest's
+   * 3rd free song still has ~45s left so it starts immediately at 0ms when Song 3 finishes!
+   */
+  private prepareGuestSignupGateAnnouncement(token: number): Promise<void> {
+    if (this.preparedGuestGateAudio) return Promise.resolve();
+    if (this.prepareGuestGatePromise) return this.prepareGuestGatePromise;
+
+    let job: Promise<void> | null = null;
+    job = (async () => {
+      try {
+        const body = await this.fetchChancellorTtsWithRetry({
+          segmentType: 'guest-signup-gate',
+          stationId: this.activeStationId,
+        });
+        if (this.sessionToken !== token) return;
+
+        let predecodedBlobUrl: string | null = null;
+        if (body?.audioUrl && body.audioUrl.startsWith('data:audio/')) {
+          predecodedBlobUrl = dataUriToBlobUrl(body.audioUrl);
+        }
+
+        this.preparedGuestGateAudio = {
+          script: body?.script || GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
+          audioUrl: body?.audioUrl || null,
+          predecodedBlobUrl,
+          modelUsed: body?.modelUsed || null,
+        };
+      } catch {
+        // Non-fatal: runGuestSignupGate will synthesize on-demand
+      } finally {
+        if (job && this.prepareGuestGatePromise === job) {
+          this.prepareGuestGatePromise = null;
+        }
+      }
+    })();
+
+    this.prepareGuestGatePromise = job;
+    return job;
+  }
+
+  /**
+   * Smoothly fades out the last 2.2s of a guest's 3rd free song right into DJ Chancellor's
+   * spoken invitation to create a free ChanceTEK One account.
+   */
+  private async triggerSeamlessGuestGateAtSongTail(token: number, outgoingDeck: MusicDeck): Promise<void> {
+    if (this.sessionToken !== token || this.trackCompletionLocked || !this.listenerPowerOn) return;
+    this.trackCompletionLocked = true;
+    this.stopTickLoop();
+
+    const finishedTrack = this.currentTrack;
+    this.completedSongsSinceBreak += 1;
+    this.totalSongsPlayed += 1;
+
+    if (finishedTrack) {
+      recordGuestRadioSongCompleted(finishedTrack.id, this.activeStationId);
+      this.postHealthTelemetry({
+        kind: 'success',
+        stationId: this.activeStationId,
+        track: {
+          id: finishedTrack.id,
+          title: finishedTrack.title,
+          artistName: finishedTrack.artistName,
+          audioUrl: finishedTrack.audioUrl,
+        },
+      });
+    } else {
+      recordGuestRadioSongCompleted(undefined, this.activeStationId);
+    }
+
+    // Smoothly fade out the last 2.2s tail of Song 3 underneath Chancellor's opening word
+    outgoingDeck.audio.onended = null;
+    outgoingDeck.audio.onerror = null;
+    const fadeStartMs = Date.now();
+    const fadeMs = 2200;
+    const fadeOutTail = () => {
+      if (this.sessionToken !== token) return;
+      const p = Math.min(1, (Date.now() - fadeStartMs) / fadeMs);
+      this.setDeckGain(outgoingDeck, Math.cos(p * Math.PI * 0.5) * 0.45, 0);
+      if (p < 1) {
+        setTimeout(fadeOutTail, 60);
+      } else {
+        outgoingDeck.audio.pause();
+        this.setDeckGain(outgoingDeck, 0, 0);
+      }
+    };
+    fadeOutTail();
+
+    await this.runGuestSignupGate(token, true);
+  }
+
+  /**
+   * Enters the Shared Radio 3-Song Guest Preview Sign-Up Gate:
+   * DJ Chancellor audibly invites the listener to create a free ChanceTEK One account to keep
+   * listening to Neo Soul and R&B, then holds the station cleanly at `phase = 'guest-gate'`.
+   */
+  private async runGuestSignupGate(token: number, keepOutgoingTailFading = false): Promise<void> {
+    if (this.sessionToken !== token) return;
+
+    if (!keepOutgoingTailFading) {
+      this.stopAllAudioElements();
+    } else {
+      stopChancellorVoice();
+    }
+
+    this.phase = 'guest-gate';
+    this.listenerPowerOn = true; // Stay live while Chancellor delivers the spoken invitation
+    this.chancellorSpeaking = true;
+    this.activeCommercialTitle = 'Create Your Free ChanceTEK One Account';
+    this.chancellorSegmentLabel = 'Chancellor — Continue Listening on ChanceTEK One';
+    this.chancellorScript = GUEST_RADIO_SIGNUP_ANNOUNCEMENT;
+    this.statusNotice = GUEST_RADIO_SIGNUP_GATE_MESSAGE;
+    this.appendLog(
+      'system',
+      'Free 3-Song Guest Preview Complete',
+      GUEST_RADIO_SIGNUP_ANNOUNCEMENT
+    );
+    this.emit();
+
+    if (!this.preparedGuestGateAudio && this.prepareGuestGatePromise) {
+      try {
+        await Promise.race([
+          this.prepareGuestGatePromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+        ]);
+      } catch { }
+      if (this.sessionToken !== token) return;
+    }
+
+    const prepared = this.preparedGuestGateAudio;
+    this.preparedGuestGateAudio = null;
+    this.prepareGuestGatePromise = null;
+
+    if (this.config.ttsEnabled) {
+      if (prepared && (prepared.predecodedBlobUrl || prepared.audioUrl)) {
+        let playback = await playChancellorAudioOrFallback({
+          audioUrl: prepared.predecodedBlobUrl || prepared.audioUrl,
+          script: prepared.script,
+          volume: this.volume,
+          isMuted: this.isMuted,
+          speed: this.config.chancellorVoiceSpeed,
+          allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+          nearEndLeadSec: 0,
+          fallbackAudioElement: this.getUnlockedVoiceFallbackAudio(),
+        });
+
+        if (!playback.played && this.sessionToken === token && prepared.predecodedBlobUrl && prepared.audioUrl) {
+          playback = await playChancellorAudioOrFallback({
+            audioUrl: prepared.audioUrl,
+            script: prepared.script,
+            volume: this.volume,
+            isMuted: this.isMuted,
+            speed: this.config.chancellorVoiceSpeed,
+            allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+            nearEndLeadSec: 0,
+            fallbackAudioElement: this.getUnlockedVoiceFallbackAudio(),
+          });
+        }
+
+        if (prepared.predecodedBlobUrl) {
+          try {
+            URL.revokeObjectURL(prepared.predecodedBlobUrl);
+          } catch { }
+        }
+      } else {
+        await this.speakChancellorSegment(token, {
+          segmentType: 'guest-signup-gate',
+          stationId: this.activeStationId,
+        });
+      }
+    }
+
+    if (this.sessionToken !== token) return;
+
+    this.stopAllAudioElements();
+    this.chancellorSpeaking = false;
+    this.listenerPowerOn = false;
+    this.phase = 'guest-gate';
+    this.setMusicDuck(1);
+    this.syncTtsConfigMetrics();
+    this.emit();
+  }
+
   private async beginCrossfadeToNextSong(token: number, xfadeSec: number): Promise<void> {
     if (!this.decks || this.crossfadeInProgress || this.sessionToken !== token || !this.listenerPowerOn) {
       return;
@@ -2040,6 +2367,9 @@ class ChancellorBroadcastEngine {
       // Mark outgoing song as completed (Song 1 -> 2, or Song 2 -> 3)
       this.completedSongsSinceBreak += 1;
       this.totalSongsPlayed += 1;
+      if (this.isGuestPreviewEnforced()) {
+        recordGuestRadioSongCompleted(completedTrack?.id, this.activeStationId);
+      }
       if (completedTrack) {
         this.postHealthTelemetry({
           kind: 'success',
@@ -2193,14 +2523,10 @@ class ChancellorBroadcastEngine {
   }
 
   /**
-   * Delivers Chancellor's live song intro loudly and clearly right at the start of the newly
-   * blended song:
-   * - Desktop: ducks music deeply to 10% (-20 dB) + carves -7.5 dB @ 2.2 kHz vocal pocket while
-   *   boosting Chancellor's studio mic bus by +6.8 dB!
-   * - Android: ducks music deeply to 9% (-21 dB) with Chancellor at full 100% headroom.
-   * - iOS (where Apple locks HTMLAudioElement.volume at 1.0): yields music cleanly while
-   *   Chancellor speaks continuously (ZERO silence, ZERO song drowning him out) and resumes
-   *   seamlessly on Chancellor's closing syllable!
+   * Delivers Chancellor's live song intro right while the beginning of the song is playing:
+   * NEVER pauses the music — smoothly lowers the song down to ~9% (-21 dB + vocal pocket EQ)
+   * while DJ Chancellor speaks loudly over the intro, then smoothly turns the music back up
+   * to 100% right after the announcement completes!
    */
   private async playLiveVoiceoverOverMusic(
     token: number,
@@ -2208,19 +2534,6 @@ class ChancellorBroadcastEngine {
     nextTrack: EligibleRadioTrack
   ): Promise<void> {
     if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-    let pausedMusicForIosVoiceover = false;
-    let iosMusicResumed = false;
-
-    const resumeIosMusicNow = () => {
-      if (!pausedMusicForIosVoiceover || iosMusicResumed) return;
-      iosMusicResumed = true;
-      if (this.sessionToken !== token || !this.listenerPowerOn || !this.decks || this.phase === 'paused') return;
-      const activeDeck = this.decks[this.activeDeckId];
-      if (activeDeck?.track && activeDeck.audio.paused && !activeDeck.audio.ended) {
-        this.lastProgressChangeMs = Date.now();
-        void activeDeck.audio.play().catch(() => { });
-      }
-    };
 
     try {
       let body: any = null;
@@ -2265,18 +2578,8 @@ class ChancellorBroadcastEngine {
         djStatus: 'speaking',
       };
 
-      if (this.iosNativeAudioMode && this.decks) {
-        // iOS ignores deck.audio.volume — cleanly yield music during the 4–5s announcement
-        // so Chancellor is 100% loud & intelligible, then resume seamlessly on `onNearEnd`!
-        const activeDeck = this.decks[this.activeDeckId];
-        if (activeDeck?.track && !activeDeck.audio.paused) {
-          pausedMusicForIosVoiceover = true;
-          activeDeck.audio.pause();
-        }
-      } else {
-        // Desktop & Android: deep -20 dB pro radio duck + midrange vocal pocket carve
-        this.setMusicDuck(this.webAudioActive ? 0.1 : 0.09);
-      }
+      // Smoothly lower the playing song while DJ Chancellor announces over the song intro (NEVER pause!)
+      this.animateMusicDuckTo(0.09, 280);
       this.emit();
 
       const playback = await playChancellorAudioOrFallback({
@@ -2286,9 +2589,7 @@ class ChancellorBroadcastEngine {
         isMuted: this.isMuted,
         speed: this.config.chancellorVoiceSpeed,
         allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
-        nearEndLeadSec: pausedMusicForIosVoiceover ? 0.35 : 0,
-        onNearEnd: pausedMusicForIosVoiceover ? resumeIosMusicNow : undefined,
-        fallbackAudioElement: pausedMusicForIosVoiceover ? null : this.getUnlockedVoiceFallbackAudio(),
+        nearEndLeadSec: 0,
       });
 
       if (this.sessionToken === token && playback.played) {
@@ -2300,9 +2601,9 @@ class ChancellorBroadcastEngine {
         };
       }
     } finally {
-      resumeIosMusicNow();
-      if (this.sessionToken === token && this.phase !== 'commercial-break') {
-        this.setMusicDuck(1);
+      if (this.sessionToken === token && this.phase !== 'commercial-break' && this.phase !== 'guest-gate') {
+        // Smoothly turn the music right back up to 100% after the announcement completes!
+        this.animateMusicDuckTo(1, 1050);
         this.chancellorSpeaking = false;
         this.syncTtsConfigMetrics();
         this.emit();
@@ -2330,6 +2631,15 @@ class ChancellorBroadcastEngine {
           audioUrl: finishedTrack.audioUrl,
         },
       });
+    }
+
+    // Shared AI Radio 3-Song Guest Preview Gate (fallback path if song ended before 2.4s tail)
+    if (this.isGuestPreviewEnforced()) {
+      const nextGuestState = recordGuestRadioSongCompleted(finishedTrack?.id, this.activeStationId);
+      if (nextGuestState.limitReached) {
+        await this.runGuestSignupGate(token, false);
+        return;
+      }
     }
 
     // CORE REQUIREMENT: Commercial break fires IMMEDIATELY after Song 3 ends!
@@ -2646,7 +2956,7 @@ class ChancellorBroadcastEngine {
 
     this.chancellorSpeaking = false;
     this.activeCommercialTitle = null;
-    this.setMusicDuck(1);
+    this.animateMusicDuckTo(1, 900);
 
     if (!nextSongStarted) {
       if (upcomingTrack) {
@@ -2930,7 +3240,8 @@ class ChancellorBroadcastEngine {
           this.phase === 'playing' ||
           this.phase === 'crossfading' ||
           this.phase === 'reconnecting' ||
-          this.phase === 'commercial-break'),
+          this.phase === 'commercial-break' ||
+          (this.phase === 'guest-gate' && this.chancellorSpeaking)),
       isMuted: this.isMuted,
       volume: this.volume,
       currentTrack: this.currentTrack,
@@ -2956,6 +3267,17 @@ class ChancellorBroadcastEngine {
       spectrum: this.readSpectrum(),
       statusNotice: this.statusNotice,
       error: this.errorMessage,
+      guestPreview: (() => {
+        const g = getSharedRadioPreviewState();
+        const isGuest = !this.listenerAuthenticated;
+        return {
+          isGuest,
+          songsCompleted: isGuest ? g.songsCompleted : 0,
+          songsRemaining: isGuest ? g.songsRemaining : MAX_GUEST_RADIO_SONGS,
+          maxSongs: MAX_GUEST_RADIO_SONGS,
+          limitReached: isGuest && g.limitReached,
+        };
+      })(),
     };
   }
 

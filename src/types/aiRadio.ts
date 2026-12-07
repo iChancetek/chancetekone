@@ -105,6 +105,7 @@ export type BroadcastPhase =
   | 'crossfading'
   | 'reconnecting'
   | 'commercial-break'
+  | 'guest-gate'
   | 'paused'
   | 'error';
 
@@ -452,4 +453,12 @@ export interface ChancellorBroadcastSnapshot {
   spectrum: number[];
   statusNotice: string | null;
   error: string | null;
+  /** 3-song free guest preview gate state for unauthenticated visitors arriving via shared radio links */
+  guestPreview: {
+    isGuest: boolean;
+    songsCompleted: number;
+    songsRemaining: number;
+    maxSongs: number;
+    limitReached: boolean;
+  };
 }

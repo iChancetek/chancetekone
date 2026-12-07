@@ -21,10 +21,20 @@ export const GUEST_SHARED_PLAYLIST_GATE_MESSAGE =
 
 export const MAX_GUEST_SHARED_LISTENS = 2;
 
+export const MAX_GUEST_RADIO_SONGS = 3;
+
+export const GUEST_RADIO_SIGNUP_GATE_MESSAGE =
+  'If you want to continue listening to more Neo Soul and R&B music, please create an account on ChanceTEK One.';
+
+export const GUEST_RADIO_SIGNUP_ANNOUNCEMENT =
+  "You've been vibing with Chancellor on ChanceTEK One AI Internet Radio. If you want to continue listening to more Neo Soul and R&B music, please create an account on ChanceTEK One. Sign up free right now to keep the music flowing.";
+
 const GUEST_PREVIEW_STORAGE_KEY = 'chancetek_guest_shared_preview_v1';
 const GUEST_SHARED_SESSION_KEY = 'chancetek_shared_music_arrival_v1';
 const GUEST_PLAYLIST_PREVIEW_STORAGE_KEY = 'chancetek_guest_shared_playlists_v1';
 const GUEST_PLAYLIST_SESSION_KEY = 'chancetek_shared_playlist_session_v1';
+const GUEST_RADIO_PREVIEW_STORAGE_KEY = 'chancetek_guest_shared_radio_v1';
+const GUEST_RADIO_SESSION_KEY = 'chancetek_shared_radio_session_v1';
 const GUEST_PREVIEW_EVENT = 'chancetek-guest-preview-updated';
 
 interface StoredGuestPreviewData {
@@ -75,6 +85,25 @@ export interface SharedPlaylistGuestState {
   limitReached: boolean;
   maxListens: number;
   inProgressListen: boolean;
+}
+
+interface StoredSharedRadioData {
+  songsCompleted: number;
+  completedTrackIds: string[];
+  sharedArrival: boolean;
+  stationId?: string;
+  firstOpenedAt: number;
+  lastSongAt?: number;
+  limitReachedAt?: number;
+}
+
+export interface SharedRadioGuestState {
+  sharedArrival: boolean;
+  stationId?: string;
+  songsCompleted: number;
+  songsRemaining: number;
+  maxSongs: number;
+  limitReached: boolean;
 }
 
 function readStoredData(): StoredGuestPreviewData {
@@ -496,8 +525,8 @@ export function consumeGuestPreviewListen(trackId: string): {
 }
 
 /**
- * Clears ALL guest preview session flags (both track and shared playlist) once a visitor
- * signs in or creates an account.
+ * Clears ALL guest preview session flags (track, shared playlist, and AI Internet Radio)
+ * once a visitor signs in or creates an account.
  */
 export function clearGuestSharedSession(): void {
   if (typeof window === 'undefined') return;
@@ -508,14 +537,154 @@ export function clearGuestSharedSession(): void {
     window.sessionStorage.removeItem(GUEST_PLAYLIST_SESSION_KEY);
   } catch {}
   try {
+    window.sessionStorage.removeItem(GUEST_RADIO_SESSION_KEY);
+  } catch {}
+  try {
     window.localStorage.removeItem(GUEST_PREVIEW_STORAGE_KEY);
   } catch {}
   try {
     window.localStorage.removeItem(GUEST_PLAYLIST_PREVIEW_STORAGE_KEY);
   } catch {}
   try {
+    window.localStorage.removeItem(GUEST_RADIO_PREVIEW_STORAGE_KEY);
+  } catch {}
+  try {
     window.dispatchEvent(new CustomEvent(GUEST_PREVIEW_EVENT));
   } catch {}
+}
+
+// ── Shared AI Internet Radio 3-Song Guest Preview Gate ───────────────────────
+
+function readStoredRadioData(): StoredSharedRadioData {
+  if (typeof window === 'undefined') {
+    return {
+      songsCompleted: 0,
+      completedTrackIds: [],
+      sharedArrival: false,
+      firstOpenedAt: Date.now(),
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(GUEST_RADIO_PREVIEW_STORAGE_KEY);
+    if (!raw) {
+      return {
+        songsCompleted: 0,
+        completedTrackIds: [],
+        sharedArrival: false,
+        firstOpenedAt: Date.now(),
+      };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      songsCompleted: Math.max(0, Number(parsed?.songsCompleted) || 0),
+      completedTrackIds: Array.isArray(parsed?.completedTrackIds) ? parsed.completedTrackIds : [],
+      sharedArrival: Boolean(parsed?.sharedArrival),
+      stationId: typeof parsed?.stationId === 'string' ? parsed.stationId : undefined,
+      firstOpenedAt: Number(parsed?.firstOpenedAt) || Date.now(),
+      lastSongAt: typeof parsed?.lastSongAt === 'number' ? parsed.lastSongAt : undefined,
+      limitReachedAt: typeof parsed?.limitReachedAt === 'number' ? parsed.limitReachedAt : undefined,
+    };
+  } catch {
+    return {
+      songsCompleted: 0,
+      completedTrackIds: [],
+      sharedArrival: false,
+      firstOpenedAt: Date.now(),
+    };
+  }
+}
+
+function writeStoredRadioData(data: StoredSharedRadioData): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GUEST_RADIO_PREVIEW_STORAGE_KEY, JSON.stringify(data));
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent(GUEST_PREVIEW_EVENT));
+  } catch {}
+}
+
+/**
+ * Records that an unauthenticated guest arrived via a shared AI Internet Radio link.
+ */
+export function markSharedRadioArrival(stationId?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(
+      GUEST_RADIO_SESSION_KEY,
+      JSON.stringify({
+        active: true,
+        stationId: stationId || 'all-eras',
+        openedAt: Date.now(),
+      })
+    );
+  } catch {}
+
+  const current = readStoredRadioData();
+  writeStoredRadioData({
+    ...current,
+    sharedArrival: true,
+    stationId: stationId || current.stationId || 'all-eras',
+  });
+}
+
+/**
+ * Returns the live 3-song guest preview state for ChanceTEK One AI Internet Radio.
+ */
+export function getSharedRadioPreviewState(): SharedRadioGuestState {
+  const data = readStoredRadioData();
+  let sessionShared = false;
+  if (typeof window !== 'undefined') {
+    try {
+      const search = window.location.search || '';
+      if (search.includes('shared=1') || search.includes('from=shared')) {
+        sessionShared = true;
+      } else {
+        const raw = window.sessionStorage.getItem(GUEST_RADIO_SESSION_KEY);
+        if (raw && JSON.parse(raw)?.active) sessionShared = true;
+      }
+    } catch {}
+  }
+
+  const songsCompleted = Math.max(0, data.songsCompleted);
+  const songsRemaining = Math.max(0, MAX_GUEST_RADIO_SONGS - songsCompleted);
+  return {
+    sharedArrival: data.sharedArrival || sessionShared,
+    stationId: data.stationId,
+    songsCompleted,
+    songsRemaining,
+    maxSongs: MAX_GUEST_RADIO_SONGS,
+    limitReached: songsCompleted >= MAX_GUEST_RADIO_SONGS,
+  };
+}
+
+/**
+ * Increments the unauthenticated guest's completed song counter on AI Internet Radio.
+ * After 3 completed songs, `limitReached` becomes `true` and DJ Chancellor announces
+ * that creating a free ChanceTEK One account is required to keep listening.
+ */
+export function recordGuestRadioSongCompleted(
+  trackId?: string,
+  stationId?: string
+): SharedRadioGuestState {
+  const data = readStoredRadioData();
+  const nextCount = Math.min(MAX_GUEST_RADIO_SONGS, data.songsCompleted + 1);
+  const nextIds = trackId
+    ? [...data.completedTrackIds.slice(-9), trackId]
+    : data.completedTrackIds;
+  const reached = nextCount >= MAX_GUEST_RADIO_SONGS;
+
+  writeStoredRadioData({
+    ...data,
+    sharedArrival: true,
+    stationId: stationId || data.stationId || 'all-eras',
+    songsCompleted: nextCount,
+    completedTrackIds: nextIds,
+    lastSongAt: Date.now(),
+    limitReachedAt: reached ? data.limitReachedAt || Date.now() : data.limitReachedAt,
+  });
+
+  return getSharedRadioPreviewState();
 }
 
 /**
@@ -533,17 +702,19 @@ export function subscribeGuestPreview(callback: () => void): () => void {
 }
 
 /**
- * Builds the automatic sign-up redirect URL preserving the shared track or shared playlist context.
+ * Builds the automatic sign-up redirect URL preserving shared track, playlist, or AI Radio context.
  */
 export function buildGuestSignupRedirectUrl(
   trackId?: string,
   playlistId?: string,
-  returnTo?: 'djchancemix' | 'playlist'
+  returnTo?: 'djchancemix' | 'playlist' | 'radio',
+  stationId?: string
 ): string {
   const params = new URLSearchParams();
   params.set('from', 'shared');
   if (trackId) params.set('track', trackId);
   if (playlistId) params.set('playlist', playlistId);
   if (returnTo) params.set('returnTo', returnTo);
+  if (stationId) params.set('station', stationId);
   return `/signup?${params.toString()}`;
 }

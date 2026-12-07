@@ -13,12 +13,15 @@ import { PlaylistService } from '@/lib/playlist/PlaylistService';
 import { Track } from '@/types/media';
 import { Playlist } from '@/types/playlist';
 import {
+  GUEST_RADIO_SIGNUP_GATE_MESSAGE,
   GUEST_SHARED_PLAYLIST_GATE_MESSAGE,
   GUEST_SIGNUP_GATE_MESSAGE,
+  MAX_GUEST_RADIO_SONGS,
   MAX_GUEST_SHARED_LISTENS,
   clearGuestSharedSession,
   getGuestPreviewState,
   getSharedPlaylistPreviewState,
+  getSharedRadioPreviewState,
 } from '@/lib/auth/guestPreviewGate';
 
 function SignupRedirectContent() {
@@ -30,12 +33,17 @@ function SignupRedirectContent() {
   const trackId = searchParams.get('track') || '';
   const playlistId = searchParams.get('playlist') || '';
   const returnTo = searchParams.get('returnTo') || '';
+  const stationParam = searchParams.get('station') || '';
+  const isRadioReturn = returnTo === 'radio';
   const [modalOpen, setModalOpen] = useState(true);
   const [track, setTrack] = useState<Track | null>(null);
   const [playlist, setPlaylist] = useState<Playlist | null>(null);
   const [listensUsed, setListensUsed] = useState(0);
 
   const postSignupDestination = React.useMemo(() => {
+    if (isRadioReturn) {
+      return stationParam ? `/radio?station=${encodeURIComponent(stationParam)}` : '/radio';
+    }
     if (returnTo === 'djchancemix' && playlistId) {
       return `/djchancemix?playlist=${encodeURIComponent(playlistId)}`;
     }
@@ -46,9 +54,15 @@ function SignupRedirectContent() {
       return `/music/${encodeURIComponent(trackId)}`;
     }
     return '/music';
-  }, [returnTo, playlistId, trackId]);
+  }, [isRadioReturn, stationParam, returnTo, playlistId, trackId]);
 
   useEffect(() => {
+    if (isRadioReturn) {
+      const radioState = getSharedRadioPreviewState();
+      setListensUsed(radioState.songsCompleted);
+      return;
+    }
+
     if (playlistId) {
       const plState = getSharedPlaylistPreviewState(playlistId);
       setListensUsed(plState.listensUsed);
@@ -75,7 +89,7 @@ function SignupRedirectContent() {
       });
       return () => unsub();
     }
-  }, [trackId, playlistId]);
+  }, [isRadioReturn, trackId, playlistId]);
 
   useEffect(() => {
     if (profile || user || isAdmin) {
@@ -86,9 +100,12 @@ function SignupRedirectContent() {
 
   const coverUrl = track ? MusicCatalogService.resolveTrackCover(track) : null;
   const playlistCoverUrl = playlist?.coverUrl || playlist?.items?.[0]?.coverUrl || null;
-  const activeGateMessage = playlistId
-    ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE
-    : GUEST_SIGNUP_GATE_MESSAGE;
+  const activeMaxListens = isRadioReturn ? MAX_GUEST_RADIO_SONGS : MAX_GUEST_SHARED_LISTENS;
+  const activeGateMessage = isRadioReturn
+    ? GUEST_RADIO_SIGNUP_GATE_MESSAGE
+    : playlistId
+      ? GUEST_SHARED_PLAYLIST_GATE_MESSAGE
+      : GUEST_SIGNUP_GATE_MESSAGE;
 
   return (
     <div className="min-h-[80vh] flex flex-col items-center justify-center py-10 px-4 animate-in fade-in duration-300">
@@ -101,10 +118,24 @@ function SignupRedirectContent() {
           <Headphones className="w-4 h-4" />
           <span>
             {fromShared
-              ? `Free Guest Preview Complete (${Math.min(listensUsed, MAX_GUEST_SHARED_LISTENS)}/${MAX_GUEST_SHARED_LISTENS} Listens)`
+              ? `Free Guest Preview Complete (${Math.min(listensUsed, activeMaxListens)}/${activeMaxListens} ${isRadioReturn ? 'Songs' : 'Listens'})`
               : 'Join ChanceTEK One'}
           </span>
         </div>
+
+        {isRadioReturn && (
+          <div className="rounded-2xl overflow-hidden border border-brand-gold/35 bg-[#07060d] shadow-xl">
+            <div className="relative w-full aspect-[16/9]">
+              <Image
+                src="/images/radio/chancellor_radio_share_cover.jpg"
+                alt="ChanceTEK One AI Internet Radio — Hosted by DJ Chancellor"
+                fill
+                unoptimized
+                className="object-cover"
+              />
+            </div>
+          </div>
+        )}
 
         {playlist && (
           <div className="flex items-center gap-4 p-3.5 rounded-2xl bg-white/[0.04] border border-brand-gold/25 text-left">

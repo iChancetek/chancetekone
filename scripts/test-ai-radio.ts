@@ -33,6 +33,15 @@ import {
 } from '../src/lib/radio/chancellorCatalogIntelligence';
 import { sanitizeAiRadioConfig } from '../src/lib/server/aiRadioStore';
 import { toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
+import {
+  GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
+  GUEST_RADIO_SIGNUP_GATE_MESSAGE,
+  MAX_GUEST_RADIO_SONGS,
+} from '../src/lib/auth/guestPreviewGate';
+import {
+  buildRadioStationShareMetadata,
+  RADIO_SHARE_COVER_PATH,
+} from '../src/lib/radio/radioShareMeta';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -289,6 +298,31 @@ check('Firebase Storage audio URLs route through same-origin CORS-safe stream pr
   assert.equal(safe, `/api/djchancemix/stream?url=${encodeURIComponent(fbUrl)}`);
   assert.equal(toCorsSafeDJAudioUrl('/audio/uploads/local.mp3'), '/audio/uploads/local.mp3');
   assert.equal(toCorsSafeDJAudioUrl('blob:https://chancetekone.us/123'), 'blob:https://chancetekone.us/123');
+});
+
+check('Shared AI Radio enforces 3-song guest preview with DJ Chancellor signup announcement & polished DJ cover art', () => {
+  assert.equal(MAX_GUEST_RADIO_SONGS, 3);
+  assert.ok(GUEST_RADIO_SIGNUP_GATE_MESSAGE.toLowerCase().includes('neo soul'));
+  assert.ok(GUEST_RADIO_SIGNUP_GATE_MESSAGE.toLowerCase().includes('chancetek one'));
+  assert.ok(GUEST_RADIO_SIGNUP_ANNOUNCEMENT.toLowerCase().includes('create an account on chancetek one'));
+
+  const mockSnap: any = {
+    activeStationId: '90s-2000s',
+    activeStation: getRadioStationDefinition('90s-2000s'),
+    isLive: true,
+    eligibleCount: 42,
+    currentTrack: {
+      title: 'Ascension',
+      artistName: 'Maxwell',
+      coverUrl: '/images/genres/rnb-neo-soul.jpg',
+    },
+  };
+  const meta = buildRadioStationShareMetadata(mockSnap);
+  assert.equal(meta.coverUrl, RADIO_SHARE_COVER_PATH);
+  assert.equal(meta.coverUrl, '/images/radio/chancellor_radio_share_cover.jpg');
+  assert.ok(meta.canonicalUrl.includes('shared=1'));
+  assert.ok(meta.canonicalUrl.includes('station=90s-2000s'));
+  assert.ok(meta.metadataBadges.includes('3 Free Guest Songs'));
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);
