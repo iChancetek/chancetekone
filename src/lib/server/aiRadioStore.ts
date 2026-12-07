@@ -43,8 +43,8 @@ let secretMemoryCache: { apiKey: string; ts: number } | null = null;
 function canUseFirebaseAdmin(): boolean {
   return Boolean(
     process.env.K_SERVICE ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-      (process.env.FIREBASE_ADMIN_PRIVATE_KEY && process.env.FIREBASE_ADMIN_CLIENT_EMAIL)
+    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+    (process.env.FIREBASE_ADMIN_PRIVATE_KEY && process.env.FIREBASE_ADMIN_CLIENT_EMAIL)
   );
 }
 
@@ -110,8 +110,8 @@ function sanitizeCommercial(raw: any, idx: number): RadioCommercialSpot | null {
   const category = validCategories.includes(raw.category) ? raw.category : 'custom';
   const audioUrl =
     typeof raw.audioUrl === 'string' &&
-    raw.audioUrl.trim() &&
-    !raw.audioUrl.trim().startsWith('blob:')
+      raw.audioUrl.trim() &&
+      !raw.audioUrl.trim().startsWith('blob:')
       ? raw.audioUrl.trim().slice(0, 500)
       : undefined;
 
@@ -137,15 +137,22 @@ export function sanitizeAiRadioConfig(
     ? Math.max(1, Math.min(20, Math.round(freqRaw)))
     : base.commercialFrequency;
 
+  const prevVersion = Number(input.mixProfileVersion) || 1;
   const xfadeRaw = Number(input.crossfadeSeconds);
-  const crossfadeSeconds = Number.isFinite(xfadeRaw)
-    ? Math.max(0, Math.min(10, Math.round(xfadeRaw * 2) / 2))
+  let crossfadeSeconds = Number.isFinite(xfadeRaw)
+    ? Math.max(0, Math.min(25, Math.round(xfadeRaw * 2) / 2))
     : base.crossfadeSeconds;
 
   const speedRaw = Number(input.chancellorVoiceSpeed);
-  const chancellorVoiceSpeed = Number.isFinite(speedRaw)
-    ? Math.max(0.82, Math.min(1.12, Math.round(speedRaw * 100) / 100))
+  let chancellorVoiceSpeed = Number.isFinite(speedRaw)
+    ? Math.max(0.82, Math.min(1.15, Math.round(speedRaw * 100) / 100))
     : base.chancellorVoiceSpeed;
+
+  // One-time seamless migration for legacy v1 configs still sitting on old 4.5s / 0.92x defaults
+  if (prevVersion < 2) {
+    if (crossfadeSeconds === 4.5) crossfadeSeconds = 15;
+    if (chancellorVoiceSpeed === 0.92 || chancellorVoiceSpeed === 0.94) chancellorVoiceSpeed = 0.98;
+  }
 
   const validVoices: ChancellorVoiceId[] = ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'];
   const chancellorVoice: ChancellorVoiceId = validVoices.includes(input.chancellorVoice)
@@ -169,23 +176,23 @@ export function sanitizeAiRadioConfig(
   const sanitizeIdList = (arr: any, fallback: string[]) =>
     Array.isArray(arr)
       ? Array.from(
-          new Set(
-            arr
-              .filter((v: any) => typeof v === 'string' && v.trim().length > 0)
-              .map((v: string) => v.trim())
-          )
-        ).slice(0, 500)
+        new Set(
+          arr
+            .filter((v: any) => typeof v === 'string' && v.trim().length > 0)
+            .map((v: string) => v.trim())
+        )
+      ).slice(0, 500)
       : fallback;
 
   const validStationIds = new Set<RadioStationId>(RADIO_STATIONS.map((s) => s.id));
   const disabledStationIds: RadioStationId[] = Array.isArray(input.disabledStationIds)
     ? Array.from(
-        new Set(
-          input.disabledStationIds.filter((id: any): id is RadioStationId =>
-            validStationIds.has(id)
-          )
+      new Set(
+        input.disabledStationIds.filter((id: any): id is RadioStationId =>
+          validStationIds.has(id)
         )
       )
+    )
     : base.disabledStationIds || [];
 
   const welcomeScript =
@@ -254,6 +261,7 @@ export function sanitizeAiRadioConfig(
       djIntroFrequency,
       chancellorVoice,
       chancellorVoiceSpeed,
+      mixProfileVersion: 2,
       commercials,
       excludedTrackIds: sanitizeIdList(input.excludedTrackIds, base.excludedTrackIds),
       includedTrackIds: sanitizeIdList(input.includedTrackIds, base.includedTrackIds),

@@ -239,7 +239,7 @@ check('Config sanitizer safely clamps ranges and preserves station power, TTS & 
   });
   assert.equal(sanitized.commercialFrequency, 20);
   assert.equal(sanitized.crossfadeSeconds, 0);
-  assert.equal(sanitized.chancellorVoiceSpeed, 1.12);
+  assert.equal(sanitized.chancellorVoiceSpeed, 1.15);
   assert.equal(sanitized.stationEnabled, false);
   assert.equal(sanitized.ttsEnabled, false);
   assert.equal(sanitized.allowBrowserVoiceFallback, false);
@@ -247,6 +247,14 @@ check('Config sanitizer safely clamps ranges and preserves station power, TTS & 
   assert.equal(sanitized.welcomeScript, 'Custom Chancellor welcome script.');
   assert.deepEqual(sanitized.disabledStationIds, ['70s-80s']);
   assert.equal(sanitized.stationName, OFFICIAL_RADIO_IDENTITY.stationName);
+
+  // Verify default 15s mix blend, slightly upbeat 0.98x voice cadence & legacy v1 migration
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.crossfadeSeconds, 15);
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.chancellorVoiceSpeed, 0.98);
+  const migrated = sanitizeAiRadioConfig({ crossfadeSeconds: 4.5, chancellorVoiceSpeed: 0.92 });
+  assert.equal(migrated.crossfadeSeconds, 15);
+  assert.equal(migrated.chancellorVoiceSpeed, 0.98);
+  assert.equal(sanitizeAiRadioConfig({ crossfadeSeconds: 40 }).crossfadeSeconds, 25);
 
   // Verify default smooth studio voice & all 6 smooth OpenAI voices sanitize cleanly
   assert.equal(DEFAULT_AI_RADIO_CONFIG.chancellorVoice, 'cedar');

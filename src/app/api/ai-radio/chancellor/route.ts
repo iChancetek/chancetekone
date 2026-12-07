@@ -28,14 +28,15 @@ export const dynamic = 'force-dynamic';
 const NO_STORE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
 /**
- * Chancellor's Signature Studio Vocal Direction (for OpenAI gpt-4o-mini-tts)
- * Calm, silky-smooth, deep Black male urban FM radio DJ — authentic Quiet Storm / Neo Soul presence.
+ * Chancellor's Signature Studio Vocal Direction (for OpenAI gpt-audio-1.5 / gpt-4o-mini-tts)
+ * Smooth, deep, warm Black male urban FM radio DJ — cool and silky with a slightly upbeat,
+ * feel-good evening-drive groove and inviting smile in his voice.
  */
 const CHANCELLOR_VOICE_INSTRUCTIONS = [
-  'Speak as Chancellor, a calm, smooth, soulful Black male late-night urban FM radio DJ hosting ChanceTEK One AI Internet Radio (Neo Soul and R&B).',
-  'Voice quality: deep, warm, velvety baritone with rich chest resonance, relaxed breath control, and effortless, silky-smooth conversational flow — like a classic Quiet Storm and Neo Soul FM radio legend.',
-  'Pacing and phrasing: unhurried, confident, intimate, and completely human. Take gentle, natural breaths at commas and periods. Pronounce artist names, song titles, and ChanceTEK One station branding smoothly and clearly.',
-  'Style: premium contemporary urban commercial voiceover polish. Never sound robotic, metallic, stiff, rushed, overly excited, or like a shouty radio announcer. Keep every commercial, station ID, and announcement warm, smooth, soulful, and natural.',
+  'Speak as Chancellor, a charismatic, warm, smooth Black male urban FM radio DJ hosting ChanceTEK One AI Internet Radio (Neo Soul and R&B).',
+  'Voice quality: deep, rich, silky-smooth baritone with an effortlessly upbeat, feel-good groove — cool and polished, yet slightly lively, bright, and smiling in your delivery, like prime-time evening Neo Soul and R&B radio.',
+  'Pacing and phrasing: crisp, rhythmic, confident, and naturally buoyant — never sleepy, monotone, sluggish, or dragging. Take clean natural breaths and pronounce artist names, song titles, and ChanceTEK One branding clearly.',
+  'Style: premium contemporary urban commercial voiceover polish. Never sound robotic, metallic, stiff, or like a shouty TV announcer. Keep every commercial, station ID, and song handoff smooth, warm, slightly upbeat, and full of inviting positive energy.',
 ].join(' ');
 
 const STATION_ID_LINES = [
@@ -246,7 +247,7 @@ async function craftDynamicIntroWithTerra(params: {
           {
             role: 'system',
             content:
-              'You write ultra-smooth, calm, authentic late-night Black male urban FM radio DJ lines for Chancellor on ChanceTEK One AI Internet Radio (Neo Soul / R&B). Write 1 to 2 relaxed spoken sentences (under 36 words) with natural conversational phrasing and zero cheesy radio clichés. Always include the exact upcoming song title and artist name provided. Return ONLY the spoken line with no quotes or stage directions.',
+              'You write smooth, charismatic, slightly upbeat Black male urban FM radio DJ lines for Chancellor on ChanceTEK One AI Internet Radio (Neo Soul / R&B). Write 1 to 2 lively, warm spoken sentences (under 32 words) with natural rhythmic groove and zero cheesy clichés. Always include the exact upcoming song title and artist name provided. Return ONLY the spoken line with no quotes or stage directions.',
           },
           {
             role: 'user',
@@ -313,7 +314,7 @@ async function synthesizeChancellorVoice(
 
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`v3|${AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
+    .update(`v4-upbeat|${AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
     .digest('hex');
 
   if (!regenerate) {
@@ -356,10 +357,10 @@ async function synthesizeChancellorVoice(
 
   const paceNote =
     speed <= 0.9
-      ? 'Deliver at a relaxed, unhurried late-night pace.'
+      ? 'Deliver at a relaxed, smooth pace with subtle warmth.'
       : speed >= 1.04
-        ? 'Deliver at a smooth, crisp, upbeat pace.'
-        : 'Deliver at a calm, warm, natural conversational radio pace.';
+        ? 'Deliver at an energetic, crisp, upbeat groove.'
+        : 'Deliver with a smooth, slightly upbeat, warm rhythmic groove and an engaging smile in your voice — lively and magnetic without ever rushing or shouting.';
 
   for (const audioModel of audioCompletionModels) {
     try {
@@ -532,8 +533,8 @@ export async function POST(request: NextRequest) {
     const speedOverrideNum = Number(body.speedOverride);
     const speed =
       isAdminPreview && Number.isFinite(speedOverrideNum)
-        ? Math.max(0.82, Math.min(1.12, speedOverrideNum))
-        : cfg.chancellorVoiceSpeed || 0.92;
+        ? Math.max(0.82, Math.min(1.15, speedOverrideNum))
+        : cfg.chancellorVoiceSpeed || 0.98;
 
     if (!isAdminPreview && !cfg.ttsEnabled) {
       return NextResponse.json(

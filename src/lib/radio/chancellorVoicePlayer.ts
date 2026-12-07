@@ -3,18 +3,20 @@
 /**
  * ChanceTEK One AI Internet Radio — Gesture-Unlocked Chancellor Voice Player
  *
- * Guarantees audible, reliable playback on Desktop, iOS Safari, Android Chrome, and Edge:
- * 1. Synchronously unlocks a persistent HTMLAudioElement inside the user click gesture
- *    BEFORE awaiting async `/api/ai-radio/chancellor` TTS synthesis (prevents NotAllowedError).
- * 2. Decodes `data:audio/mpeg;base64,...` into a native `Blob` + `URL.createObjectURL(blob)`
- *    for bulletproof cross-browser MP3 playback.
- * 3. Automatically falls back to a warm, deep-pitched male Web Speech API voice if server
- *    OpenAI TTS is unconfigured, rate-limited, or temporarily unreachable — NEVER dead silence!
+ * Guarantees audible, zero-gap, background-resilient playback on Desktop, iOS Safari/PWA,
+ * Android Chrome/PWA, and Edge:
+ * 1. Synchronously unlocks a persistent HTMLAudioElement inside the user tap/click gesture
+ *    so iOS Safari & Android Chrome keep voice playback unlocked across screen switches.
+ * 2. Supports pre-decoding `data:audio/mpeg;base64,...` into a ready `Blob` URL ahead of time
+ *    so commercials start at 0ms latency immediately after Song 3 ends (zero quiet gap!).
+ * 3. Fires `onNearEnd` (~1.2s before end) so Song 4 can blend smoothly under Chancellor's
+ *    closing breath — never a pause or quiet moment.
+ * 4. Keeps voice playback alive if iOS/Android fires a transient background `pause` event.
  */
 
 import { toCorsSafeDJAudioUrl } from '@/lib/djchancemix/audioSourceProvider';
 
-// 44-byte minimal silent WAV used solely to unlock HTMLAudioElement inside a click gesture
+// 44-byte minimal silent WAV used solely to unlock HTMLAudioElement inside a click/tap gesture
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -22,30 +24,62 @@ let sharedVoiceAudio: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
 let activePlaybackToken = 0;
 let activeCancelResolver: (() => void) | null = null;
+let voicePlayingActive = false;
+let voiceUserPaused = false;
+
+function ensureAudioDomHost(): HTMLElement | null {
+  if (typeof document === 'undefined' || !document.body) return null;
+  let host = document.getElementById('chancetek-ai-radio-audio-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'chancetek-ai-radio-audio-host';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText =
+      'position:fixed;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;';
+    document.body.appendChild(host);
+  }
+  return host;
+}
 
 function getSharedVoiceAudio(): HTMLAudioElement | null {
   if (typeof window === 'undefined') return null;
   if (!sharedVoiceAudio) {
-    const el = new Audio();
+    const el = document.createElement('audio');
+    el.preload = 'auto';
     (el as any).playsInline = true;
     el.setAttribute('playsinline', 'true');
     el.setAttribute('webkit-playsinline', 'true');
+    el.setAttribute('x-webkit-airplay', 'allow');
+    ensureAudioDomHost()?.appendChild(el);
+    // Screen-switch / lock continuity guard for active commercial or DJ voice playback
+    el.addEventListener('pause', () => {
+      if (
+        voicePlayingActive &&
+        !voiceUserPaused &&
+        !el.ended &&
+        el.src &&
+        el.src !== SILENT_WAV_DATA_URI &&
+        typeof document !== 'undefined' &&
+        document.hidden
+      ) {
+        void el.play().catch(() => {});
+      }
+    });
     sharedVoiceAudio = el;
   }
   return sharedVoiceAudio;
 }
 
 /**
- * MUST be called synchronously inside any user click/tap handler (`Tune In`, `Test Break`,
- * Admin commercial audition button) before any `await fetch(...)` so Safari/iOS/Chrome keep
- * audio playback unlocked when TTS audio arrives seconds later.
+ * MUST be called synchronously inside any user click/tap handler (`Power ON`, `Test Break`,
+ * Admin audition button) before any `await fetch(...)` so Safari/iOS/Android keep
+ * audio playback unlocked even when switching apps or locking the screen.
  */
 export function unlockChancellorAudioInGesture(): void {
   if (typeof window === 'undefined') return;
   const el = getSharedVoiceAudio();
   if (!el) return;
   try {
-    // Only prime if not currently playing real voice audio
     if (el.paused || !el.src || el.src === SILENT_WAV_DATA_URI) {
       el.muted = true;
       el.src = SILENT_WAV_DATA_URI;
@@ -67,12 +101,30 @@ export function unlockChancellorAudioInGesture(): void {
     el.muted = false;
   }
 
-  // Also wake speechSynthesis voices list eagerly in case browser fallback is needed
   try {
     if ('speechSynthesis' in window) {
       window.speechSynthesis.getVoices();
     }
   } catch { }
+}
+
+/**
+ * Called by visibilitychange / pageshow / pagehide background continuity guard.
+ */
+export function keepChancellorVoiceAliveInBackground(): void {
+  if (!voicePlayingActive || voiceUserPaused || !sharedVoiceAudio) return;
+  if (
+    sharedVoiceAudio.paused &&
+    !sharedVoiceAudio.ended &&
+    sharedVoiceAudio.src &&
+    sharedVoiceAudio.src !== SILENT_WAV_DATA_URI
+  ) {
+    void sharedVoiceAudio.play().catch(() => {});
+  }
+}
+
+export function isChancellorVoiceActive(): boolean {
+  return voicePlayingActive;
 }
 
 function releaseActiveBlobUrl(): void {
@@ -86,11 +138,14 @@ function releaseActiveBlobUrl(): void {
 
 export function stopChancellorVoice(): void {
   activePlaybackToken++;
+  voicePlayingActive = false;
+  voiceUserPaused = false;
   const cancelPending = activeCancelResolver;
   activeCancelResolver = null;
   if (sharedVoiceAudio) {
     sharedVoiceAudio.onended = null;
     sharedVoiceAudio.onerror = null;
+    sharedVoiceAudio.ontimeupdate = null;
     try {
       sharedVoiceAudio.pause();
     } catch { }
@@ -115,6 +170,7 @@ export function setChancellorVoiceVolume(volume: number, isMuted = false): void 
 }
 
 export function pauseChancellorVoice(): void {
+  voiceUserPaused = true;
   try {
     sharedVoiceAudio?.pause();
   } catch { }
@@ -126,9 +182,10 @@ export function pauseChancellorVoice(): void {
 }
 
 export function resumeChancellorVoice(): void {
+  voiceUserPaused = false;
   try {
     if (sharedVoiceAudio && sharedVoiceAudio.src && sharedVoiceAudio.src !== SILENT_WAV_DATA_URI) {
-      void sharedVoiceAudio.play().catch(() => { });
+      void sharedVoiceAudio.play().catch(() => {});
     }
   } catch { }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -139,9 +196,9 @@ export function resumeChancellorVoice(): void {
 }
 
 /**
- * Converts a `data:audio/...;base64,...` URI into a native Blob URL for reliable HTMLAudio playback.
+ * Converts a `data:audio/...;base64,...` URI into a native Blob URL for zero-latency HTMLAudio playback.
  */
-function dataUriToBlobUrl(dataUri: string): string | null {
+export function dataUriToBlobUrl(dataUri: string): string | null {
   try {
     const commaIdx = dataUri.indexOf(',');
     if (commaIdx < 0) return null;
@@ -167,7 +224,6 @@ function pickDeepMaleBrowserVoice(): SpeechSynthesisVoice | null {
   const english = voices.filter((v) => /^en/i.test(v.lang));
   if (english.length === 0) return voices[0] || null;
 
-  // Prefer natural warm/deep male voices across Windows, macOS, iOS, Android, Chrome
   const preferredPatterns = [
     /microsoft\s+andrew/i,
     /microsoft\s+christopher/i,
@@ -213,9 +269,8 @@ export function speakWithBrowserChancellorFallback(
     const chosenVoice = pickDeepMaleBrowserVoice();
     if (chosenVoice) utterance.voice = chosenVoice;
     utterance.lang = 'en-US';
-    // Tuned for a deep, warm, silky-smooth unhurried urban radio cadence
-    utterance.pitch = 0.84;
-    utterance.rate = Math.max(0.8, Math.min(1.12, options?.speed ?? 0.92));
+    utterance.pitch = 0.88;
+    utterance.rate = Math.max(0.85, Math.min(1.15, options?.speed ?? 0.98));
     utterance.volume = options?.isMuted ? 0 : Math.max(0, Math.min(1, options?.volume ?? 0.9));
 
     let settled = false;
@@ -252,9 +307,9 @@ export function speakWithBrowserChancellorFallback(
 }
 
 /**
- * Plays a Chancellor audio URL (Blob-decoded data URI or direct MP3 URL) to completion on the
- * pre-unlocked shared audio element. Automatically falls back to deep male browser speech if
- * audioUrl is missing or playback fails.
+ * Plays a Chancellor audio URL (Blob-decoded data URI, pre-decoded blob: URL, or direct MP3 URL)
+ * to completion on the pre-unlocked shared audio element.
+ * Fires `onNearEnd` when <= `nearEndLeadSec` seconds remain so music can blend seamlessly underneath!
  */
 export async function playChancellorAudioOrFallback(params: {
   audioUrl?: string | null;
@@ -264,6 +319,9 @@ export async function playChancellorAudioOrFallback(params: {
   speed?: number;
   /** Default false so robotic OS browser voices NEVER replace OpenAI's smooth studio voice */
   allowBrowserFallback?: boolean;
+  /** Lead time before clip ends to notify engine for zero-gap music blend (default: 1.2s) */
+  nearEndLeadSec?: number;
+  onNearEnd?: () => void;
 }): Promise<{ played: boolean; mode: 'openai-tts' | 'recorded-audio' | 'browser-voice' | 'silent'; error?: string }> {
   if (typeof window === 'undefined') {
     return { played: false, mode: 'silent' };
@@ -271,6 +329,7 @@ export async function playChancellorAudioOrFallback(params: {
 
   const vol = params.isMuted ? 0 : Math.max(0, Math.min(1, params.volume ?? 0.9));
   const rawUrl = (params.audioUrl || '').trim();
+  const nearEndLead = params.nearEndLeadSec ?? 1.2;
 
   if (rawUrl) {
     const el = getSharedVoiceAudio();
@@ -278,6 +337,7 @@ export async function playChancellorAudioOrFallback(params: {
       const myToken = ++activePlaybackToken;
       el.onended = null;
       el.onerror = null;
+      el.ontimeupdate = null;
       try {
         el.pause();
       } catch { }
@@ -285,13 +345,14 @@ export async function playChancellorAudioOrFallback(params: {
 
       let playableSrc = rawUrl;
       const isDataUri = rawUrl.startsWith('data:audio/');
+      const isPredecodedBlob = rawUrl.startsWith('blob:');
       if (isDataUri) {
         const blobUrl = dataUriToBlobUrl(rawUrl);
         if (blobUrl) {
           activeBlobUrl = blobUrl;
           playableSrc = blobUrl;
         }
-      } else {
+      } else if (!isPredecodedBlob) {
         playableSrc = toCorsSafeDJAudioUrl(rawUrl);
       }
 
@@ -301,18 +362,23 @@ export async function playChancellorAudioOrFallback(params: {
           return;
         }
 
+        voicePlayingActive = true;
+        voiceUserPaused = false;
         el.muted = Boolean(params.isMuted);
         el.volume = vol;
         el.src = playableSrc;
         el.load();
 
         let settled = false;
+        let nearEndFired = false;
         const done = (ok: boolean, err?: string) => {
           if (settled) return;
           settled = true;
+          voicePlayingActive = false;
           clearTimeout(watchdog);
           el.onended = null;
           el.onerror = null;
+          el.ontimeupdate = null;
           if (activeCancelResolver === onCancel) {
             activeCancelResolver = null;
           }
@@ -322,8 +388,27 @@ export async function playChancellorAudioOrFallback(params: {
         const onCancel = () => done(false, 'Cancelled');
         activeCancelResolver = onCancel;
 
-        const watchdog = setTimeout(() => done(true), 45_000);
-        el.onended = () => done(true);
+        const watchdog = setTimeout(() => done(true), 50_000);
+        el.ontimeupdate = () => {
+          if (nearEndFired || !params.onNearEnd) return;
+          const dur = el.duration;
+          const cur = el.currentTime || 0;
+          if (Number.isFinite(dur) && dur > 2.2 && dur - cur <= nearEndLead) {
+            nearEndFired = true;
+            try {
+              params.onNearEnd();
+            } catch { }
+          }
+        };
+        el.onended = () => {
+          if (!nearEndFired && params.onNearEnd) {
+            nearEndFired = true;
+            try {
+              params.onNearEnd();
+            } catch { }
+          }
+          done(true);
+        };
         el.onerror = () => done(false, 'Audio decode/network error');
 
         el.play().catch((playErr: any) => {
@@ -332,7 +417,7 @@ export async function playChancellorAudioOrFallback(params: {
       });
 
       if (audioResult.ok) {
-        return { played: true, mode: isDataUri ? 'openai-tts' : 'recorded-audio' };
+        return { played: true, mode: isDataUri || isPredecodedBlob ? 'openai-tts' : 'recorded-audio' };
       }
       if (audioResult.err === 'Cancelled') {
         return { played: false, mode: 'silent' };
@@ -340,7 +425,6 @@ export async function playChancellorAudioOrFallback(params: {
     }
   }
 
-  // Only use OS browser speech if explicitly opted in — prevents robotic voices from replacing OpenAI Studio TTS
   if (!params.allowBrowserFallback) {
     return {
       played: false,

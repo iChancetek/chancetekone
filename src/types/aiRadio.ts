@@ -155,12 +155,14 @@ export interface AiRadioConfig {
   weatherEnabled: boolean;
   defaultWeatherLocation: string;
   entertainmentEnabled: boolean;
-  /** Crossfade transition duration in seconds (0 = clean segue, 4.5 = smooth radio blend) */
+  /** Crossfade mix & blend duration in seconds (default: 15s seamless DJ blend) */
   crossfadeSeconds: number;
   loudnessNormalization: boolean;
   djIntroFrequency: DjIntroFrequency;
   chancellorVoice: ChancellorVoiceId;
   chancellorVoiceSpeed: number;
+  /** Internal schema revision so upgraded stations inherit new 15s mix & upbeat voice defaults once */
+  mixProfileVersion?: number;
   commercials: RadioCommercialSpot[];
   excludedTrackIds: string[];
   includedTrackIds: string[];
@@ -253,11 +255,12 @@ export const DEFAULT_AI_RADIO_CONFIG: AiRadioConfig = {
   weatherEnabled: true,
   defaultWeatherLocation: 'Atlanta, GA',
   entertainmentEnabled: true,
-  crossfadeSeconds: 4.5,
+  crossfadeSeconds: 15,
   loudnessNormalization: true,
   djIntroFrequency: 'selective',
   chancellorVoice: 'cedar',
-  chancellorVoiceSpeed: 0.92,
+  chancellorVoiceSpeed: 0.98,
+  mixProfileVersion: 2,
   commercials: OFFICIAL_STATION_COMMERCIALS,
   excludedTrackIds: [],
   includedTrackIds: [],

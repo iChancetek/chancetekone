@@ -575,7 +575,7 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
       } else if (!config.allowBrowserVoiceFallback) {
         flash(
           body?.ttsError ||
-            'Connect your OpenAI API key in the OpenAI Studio Voice card above to hear Chancellor’s smooth Black male voice (robotic browser fallback is disabled).'
+          'Connect your OpenAI API key in the OpenAI Studio Voice card above to hear Chancellor’s smooth Black male voice (robotic browser fallback is disabled).'
         );
         return;
       } else {
@@ -781,8 +781,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
             onClick={() => void handleToggleGlobalStationPower()}
             disabled={saving}
             className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider border transition-all cursor-pointer disabled:opacity-50 ${config.stationEnabled
-                ? 'bg-emerald-500/20 hover:bg-rose-500/20 border-emerald-400/60 hover:border-rose-400/60 text-emerald-200 hover:text-rose-200'
-                : 'bg-rose-500/25 hover:bg-emerald-500/25 border-rose-400 text-rose-100 hover:text-emerald-200'
+              ? 'bg-emerald-500/20 hover:bg-rose-500/20 border-emerald-400/60 hover:border-rose-400/60 text-emerald-200 hover:text-rose-200'
+              : 'bg-rose-500/25 hover:bg-emerald-500/25 border-rose-400 text-rose-100 hover:text-emerald-200'
               }`}
             title="Global station-wide availability control (separate from individual listener OFF controls)"
           >
@@ -857,8 +857,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                     type="button"
                     onClick={() => void handleToggleStationAvailability(st.id)}
                     className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase border cursor-pointer shrink-0 ${disabled
-                        ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
-                        : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                      ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                      : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
                       }`}
                   >
                     {disabled ? 'Off' : 'Live'}
@@ -906,8 +906,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 )
               }
               className={`px-3 py-1.5 rounded-full text-[11px] font-black uppercase border cursor-pointer ${config.ttsEnabled
-                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                  : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
                 }`}
             >
               TTS: {config.ttsEnabled ? 'Enabled' : 'Disabled'}
@@ -918,8 +918,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 setConfig((c) => ({ ...c, welcomeEnabled: !c.welcomeEnabled }))
               }
               className={`px-3 py-1.5 rounded-full text-[11px] font-black uppercase border cursor-pointer ${config.welcomeEnabled
-                  ? 'bg-brand-gold/20 border-brand-gold/50 text-brand-gold'
-                  : 'bg-white/5 border-white/15 text-neutral-400'
+                ? 'bg-brand-gold/20 border-brand-gold/50 text-brand-gold'
+                : 'bg-white/5 border-white/15 text-neutral-400'
                 }`}
             >
               Welcome Intro: {config.welcomeEnabled ? 'ON' : 'OFF'}
@@ -935,8 +935,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 )
               }
               className={`px-3 py-1.5 rounded-full text-[11px] font-black uppercase border cursor-pointer ${config.allowBrowserVoiceFallback
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                  : 'bg-white/5 border-white/15 text-neutral-400'
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                : 'bg-white/5 border-white/15 text-neutral-400'
                 }`}
               title="Keep OFF to prevent robotic OS browser voices from ever playing"
             >
@@ -947,19 +947,17 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
 
         {/* OpenAI Studio Voice & Whisper Engine Connection (GPT-6.1-terra + gpt-4o-mini-tts + whisper-1) */}
         <div
-          className={`p-4 rounded-2xl border space-y-3 ${
-            openaiStatus?.configured
+          className={`p-4 rounded-2xl border space-y-3 ${openaiStatus?.configured
               ? 'bg-emerald-500/10 border-emerald-400/35'
               : 'bg-amber-500/10 border-amber-400/45'
-          }`}
+            }`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="space-y-0.5">
               <p className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5 text-white">
                 <KeyRound
-                  className={`w-4 h-4 ${
-                    openaiStatus?.configured ? 'text-emerald-300' : 'text-amber-300'
-                  }`}
+                  className={`w-4 h-4 ${openaiStatus?.configured ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
                 />
                 <span>
                   {openaiStatus?.configured
@@ -976,11 +974,10 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               </p>
             </div>
             <span
-              className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase shrink-0 border ${
-                openaiStatus?.configured
+              className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase shrink-0 border ${openaiStatus?.configured
                   ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                   : 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-              }`}
+                }`}
             >
               {openaiStatus?.configured ? 'Studio Connected' : 'Key Required'}
             </span>
@@ -1069,10 +1066,10 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               </div>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${!config.welcomeEnabled
-                    ? 'bg-white/5 border-white/15 text-neutral-400'
-                    : config.welcomeApproved && !welcomeModified
-                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                      : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                  ? 'bg-white/5 border-white/15 text-neutral-400'
+                  : config.welcomeApproved && !welcomeModified
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                    : 'bg-amber-500/20 border-amber-400/40 text-amber-200'
                   }`}
               >
                 {!config.welcomeEnabled
@@ -1164,11 +1161,10 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 type="button"
                 onClick={() => void handleToggleWhisperDictation('welcome')}
                 disabled={transcribingWhisper}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
-                  recordingWhisperTarget === 'welcome'
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${recordingWhisperTarget === 'welcome'
                     ? 'bg-rose-500/30 border-rose-400 text-rose-100 animate-pulse'
                     : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/40 text-cyan-200'
-                }`}
+                  }`}
                 title="Dictate your welcome script using OpenAI Whisper (whisper-1)"
               >
                 {transcribingWhisper && recordingWhisperTarget === null ? (
@@ -1273,8 +1269,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 setConfig((c) => ({ ...c, commercialsEnabled: !c.commercialsEnabled }))
               }
               className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase border cursor-pointer ${config.commercialsEnabled
-                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                  : 'bg-white/5 border-white/15 text-neutral-400'
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                : 'bg-white/5 border-white/15 text-neutral-400'
                 }`}
             >
               {config.commercialsEnabled ? 'Enabled' : 'Disabled'}
@@ -1312,8 +1308,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 type="button"
                 onClick={() => setConfig((c) => ({ ...c, weatherEnabled: !c.weatherEnabled }))}
                 className={`px-2 py-0.5 rounded-full text-[10px] font-black border cursor-pointer ${config.weatherEnabled
-                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                    : 'bg-white/5 border-white/10 text-neutral-500'
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : 'bg-white/5 border-white/10 text-neutral-500'
                   }`}
               >
                 Weather {config.weatherEnabled ? 'ON' : 'OFF'}
@@ -1324,8 +1320,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                   setConfig((c) => ({ ...c, entertainmentEnabled: !c.entertainmentEnabled }))
                 }
                 className={`px-2 py-0.5 rounded-full text-[10px] font-black border cursor-pointer ${config.entertainmentEnabled
-                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
-                    : 'bg-white/5 border-white/10 text-neutral-500'
+                  ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                  : 'bg-white/5 border-white/10 text-neutral-500'
                   }`}
               >
                 News {config.entertainmentEnabled ? 'ON' : 'OFF'}
@@ -1354,11 +1350,11 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
           </span>
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
-              <span className="text-[10px] text-neutral-400">Crossfade (sec)</span>
+              <span className="text-[10px] text-neutral-400">Mix Blend (sec)</span>
               <input
                 type="number"
                 min={0}
-                max={10}
+                max={25}
                 step={0.5}
                 value={config.crossfadeSeconds}
                 onChange={(e) =>
@@ -1372,13 +1368,13 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               <input
                 type="number"
                 min={0.82}
-                max={1.12}
+                max={1.15}
                 step={0.02}
                 value={config.chancellorVoiceSpeed}
                 onChange={(e) =>
                   setConfig((c) => ({
                     ...c,
-                    chancellorVoiceSpeed: Number(e.target.value) || 0.94,
+                    chancellorVoiceSpeed: Number(e.target.value) || 0.98,
                   }))
                 }
                 className="w-full px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-white"
@@ -1496,8 +1492,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               type="button"
               onClick={() => setHealthStationFilter(stId)}
               className={`px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${healthStationFilter === stId
-                  ? 'bg-brand-gold text-black'
-                  : 'bg-white/5 text-neutral-300 hover:text-white'
+                ? 'bg-brand-gold text-black'
+                : 'bg-white/5 text-neutral-300 hover:text-white'
                 }`}
             >
               {stId === 'all'
@@ -1524,12 +1520,12 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${rec.status === 'healthy'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : rec.status === 'suppressed'
-                            ? 'bg-amber-500/20 text-amber-200'
-                            : rec.status === 'disabled'
-                              ? 'bg-rose-500/20 text-rose-300'
-                              : 'bg-cyan-500/20 text-cyan-200'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : rec.status === 'suppressed'
+                          ? 'bg-amber-500/20 text-amber-200'
+                          : rec.status === 'disabled'
+                            ? 'bg-rose-500/20 text-rose-300'
+                            : 'bg-cyan-500/20 text-cyan-200'
                         }`}
                     >
                       {rec.status}
@@ -1674,8 +1670,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
             <div
               key={spot.id}
               className={`p-3.5 rounded-2xl border space-y-2 ${spot.approved
-                  ? 'bg-white/[0.04] border-white/10'
-                  : 'bg-black/30 border-white/5 opacity-60'
+                ? 'bg-white/[0.04] border-white/10'
+                : 'bg-black/30 border-white/5 opacity-60'
                 }`}
             >
               <div className="flex items-start justify-between gap-2">
@@ -1692,8 +1688,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                     onClick={() => void handleAuditionSpot(spot)}
                     disabled={auditioningId === spot.id}
                     className={`p-1.5 rounded-lg cursor-pointer transition-colors ${playingSpotId === spot.id
-                        ? 'bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-300 ring-1 ring-emerald-400/50 animate-pulse'
-                        : 'bg-brand-gold/15 hover:bg-brand-gold/30 text-brand-gold'
+                      ? 'bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-300 ring-1 ring-emerald-400/50 animate-pulse'
+                      : 'bg-brand-gold/15 hover:bg-brand-gold/30 text-brand-gold'
                       }`}
                     title={
                       playingSpotId === spot.id
@@ -1713,8 +1709,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                     type="button"
                     onClick={() => void handleToggleCommercialApproved(spot.id)}
                     className={`p-1.5 rounded-lg cursor-pointer ${spot.approved
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-white/10 text-neutral-400'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-white/10 text-neutral-400'
                       }`}
                     title={spot.approved ? 'Approved (click to pause)' : 'Paused (click to approve)'}
                   >
@@ -1791,11 +1787,10 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               type="button"
               onClick={() => void handleToggleWhisperDictation('commercial')}
               disabled={transcribingWhisper}
-              className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5 ${
-                recordingWhisperTarget === 'commercial'
+              className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5 ${recordingWhisperTarget === 'commercial'
                   ? 'bg-rose-500/30 border-rose-400 text-rose-100 animate-pulse'
                   : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/40 text-cyan-200'
-              }`}
+                }`}
               title="Speak your commercial script and transcribe via OpenAI Whisper (whisper-1)"
             >
               <Mic className="w-3.5 h-3.5" />
@@ -1849,8 +1844,8 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                     type="button"
                     onClick={() => void handleToggleTrackOverride(t.id, cls.eligible)}
                     className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 cursor-pointer border ${cls.eligible
-                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                        : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                      : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
                       }`}
                   >
                     {cls.eligible ? 'In Rotation' : 'Excluded'}

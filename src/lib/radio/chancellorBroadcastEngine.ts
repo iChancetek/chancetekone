@@ -1,17 +1,21 @@
 'use client';
 
 /**
- * ChanceTEK One AI Internet Radio — Chancellor Broadcast Engine
+ * ChanceTEK One AI Internet Radio — Chancellor Broadcast Engine (Pro Mobile PWA & Zero-Gap Edition)
  *
- * Autonomous dual-deck Web Audio radio broadcast engine featuring:
- * - Selectable Neo Soul / R&B Decade Stations (All Eras, 70s–80s, 90s–2000s) with isolated queues & histories
- * - Dedicated Listener ON/OFF Power Controls + Global Admin Station Availability enforcement
- * - Integrated Chancellor TTS announcements (Station Welcome, Dynamic Song Intros, Station IDs, Commercials, Recovery)
- * - Automatic Playback Failure Detection (load/decode error, play failure, prolonged stall, premature termination)
- *   with controlled retry, temporary suppression, zero commercial counter corruption, and silent/TTS recovery
- * - Equal-power dual-deck crossfading & broadcast loudness normalization
- * - Exact Every-3-Songs automated Commercial Break scheduler (SONG 1 -> 2 -> 3 -> BREAK)
- * - Verified live Weather & Entertainment segments (strictly zero fabrication)
+ * Autonomous dual-deck radio broadcast engine engineered for:
+ * - Uninterrupted Mobile PWA background playback on iOS (Safari / Home Screen PWA) & Android:
+ *   * Native OS `<audio>` playback path on mobile/touch/PWA devices (never silenced by iOS AudioContext suspension!)
+ *   * Synchronous gesture unlocking of Deck A, Deck B, AND Chancellor Voice audio inside Power ON
+ *   * `visibilitychange` / `pageshow` / `pagehide` / `pause` background continuity guards + MediaSession lock screen
+ *   * Native `audio.timeupdate` + wall-clock crossfade scheduling (immune to background timer throttling)
+ * - Continuous 15-Second DJ Mix & Blend between songs (S-curve equal-power crossfade + desktop Bass-Swap EQ)
+ * - ZERO Pauses or Quiet Moments:
+ *   * Pre-buffers the next track 28s early on the standby deck (0ms blend start at 15s remaining)
+ *   * Pre-synthesizes the Commercial Break + pre-loads Song 4 28s before Song 3 ends
+ *   * Starts commercials immediately at 0ms as Song 3 ends, and blends Song 4 in seamlessly on `onNearEnd`
+ *   * Ducks music smoothly underneath selective DJ intros (zero dead air!)
+ * - Automatic Playback Failure Detection & Intelligent Recovery + Decade-Based Stations
  */
 
 import {
@@ -24,8 +28,10 @@ import {
   getRadioStationDefinition,
   OFFICIAL_RADIO_IDENTITY,
   PlaybackRecoveryEvent,
+  RadioCommercialSpot,
   RadioStationId,
   TtsMetricsSnapshot,
+  VerifiedEntertainmentHeadline,
   VerifiedEntertainmentReport,
   VerifiedWeatherReport,
 } from '@/types/aiRadio';
@@ -47,6 +53,8 @@ import {
   shouldTriggerCommercialBreak,
 } from './chancellorCatalogIntelligence';
 import {
+  dataUriToBlobUrl,
+  keepChancellorVoiceAliveInBackground,
   pauseChancellorVoice,
   playChancellorAudioOrFallback,
   resumeChancellorVoice,
@@ -57,10 +65,15 @@ import {
 
 const LISTENER_PREFS_KEY = 'chancetek_ai_radio_listener_prefs_v1';
 const ZERO_SPECTRUM = new Array<number>(24).fill(0);
-const STALL_FAILURE_MS = 9_500;
-const BUFFER_NOTICE_MS = 3_000;
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+const STALL_FAILURE_MS = 10_500;
+const BUFFER_NOTICE_MS = 3_500;
 const TTS_FETCH_TIMEOUT_MS = 12_000;
-const RECOVERY_TTS_COOLDOWN_MS = 180_000; // At most 1 recovery announcement per 3 minutes
+const RECOVERY_TTS_COOLDOWN_MS = 180_000;
+const PRELOAD_LEAD_SECONDS = 30;
+const COMMERCIAL_OUTRO_BLEND_SEC = 2.4;
 
 export interface ListenerRadioPrefs {
   location: string;
@@ -73,12 +86,69 @@ interface MusicDeck {
   id: 'A' | 'B';
   audio: HTMLAudioElement;
   sourceNode: MediaElementAudioSourceNode | null;
+  bassEqNode: BiquadFilterNode | null;
   gainNode: GainNode | null;
   track: EligibleRadioTrack | null;
+  loadedUrl: string;
   gainValue: number;
+  autoplayUnlocked: boolean;
+}
+
+interface PreloadedStandbyTrack {
+  forActiveTrackId: string;
+  deckId: 'A' | 'B';
+  track: EligibleRadioTrack;
+  playableUrl: string;
+}
+
+interface PreparedCommercialBreak {
+  forTrackId: string;
+  stationId: RadioStationId;
+  spot: RadioCommercialSpot | null;
+  upcomingTrack: EligibleRadioTrack | null;
+  upcomingPlayableUrl: string | null;
+  script: string;
+  audioUrl: string | null;
+  predecodedBlobUrl: string | null;
+  modelUsed: string | null;
+  ttsError: string | null;
+  includeWeather: boolean;
+  weatherReport: VerifiedWeatherReport | null;
+  entertainmentItem: VerifiedEntertainmentHeadline | null;
+}
+
+interface ActiveCrossfadeState {
+  token: number;
+  outDeckId: 'A' | 'B';
+  inDeckId: 'A' | 'B';
+  outTrack: EligibleRadioTrack | null;
+  inTrack: EligibleRadioTrack;
+  startedAtMs: number;
+  durationMs: number;
+  xfadeSec: number;
 }
 
 type SnapshotListener = (snap: ChancellorBroadcastSnapshot) => void;
+
+/**
+ * Detects iOS Safari, iPadOS, Android mobile browsers, and standalone installed PWAs.
+ * On these devices, keeping HTMLAudioElement in the native OS AVPlayer / MediaPlayer pipeline
+ * (without hijacking via Web Audio createMediaElementSource) guarantees audio NEVER stops
+ * when locking the screen, switching apps, or switching browser tabs!
+ */
+function isMobilePwaOrTouchDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isStandalonePwa =
+    Boolean((navigator as any).standalone) ||
+    (typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches);
+  return isIOS || isAndroid || isStandalonePwa;
+}
 
 class ChancellorBroadcastEngine {
   private config: AiRadioConfig = { ...DEFAULT_AI_RADIO_CONFIG };
@@ -89,7 +159,6 @@ class ChancellorBroadcastEngine {
     stationId: 'all-eras',
   };
 
-  // Independent per-station rotation histories
   private historyByStation: Record<RadioStationId, RadioRotationHistory> = {
     'all-eras': { recentTrackIds: [], recentArtists: [], recentCommercialIds: [] },
     '70s-80s': { recentTrackIds: [], recentArtists: [], recentCommercialIds: [] },
@@ -109,11 +178,12 @@ class ChancellorBroadcastEngine {
   private currentTrack: EligibleRadioTrack | null = null;
   private broadcastLog: BroadcastLogEntry[] = [];
 
-  // Power & Broadcast State (defaults to OFF — never auto-restarts on reload)
+  // Power & Broadcast State (defaults OFF — never auto-restarts on reload)
   private listenerPowerOn = false;
   private phase: BroadcastPhase = 'off';
   private volume = 0.85;
   private isMuted = false;
+  private duckMultiplier = 1; // Smoothly ducks music under live DJ voiceovers (1.0 -> 0.28 -> 1.0)
   private completedSongsSinceBreak = 0;
   private totalSongsPlayed = 0;
   private totalCommercialBreaks = 0;
@@ -154,32 +224,41 @@ class ChancellorBroadcastEngine {
   private lastRecoveryTtsAt = 0;
   private lastAnnouncedTrackId: string | null = null;
 
+  // Proactive Zero-Gap Pre-Buffering & Pre-Synthesis State
+  private preloadedNext: PreloadedStandbyTrack | null = null;
+  private preloadNextInFlightForId: string | null = null;
+  private preparedBreak: PreparedCommercialBreak | null = null;
+  private prepareBreakInFlightForId: string | null = null;
+  private activeCrossfade: ActiveCrossfadeState | null = null;
+
   // Real-Time Stall & Progress Watchdog
   private lastObservedCurrentTime = -1;
   private lastProgressChangeMs = 0;
-  private trackPlayStartedMs = 0;
 
-  // Dual-Deck Audio & Web Audio Broadcast Graph
+  // Dual-Deck Audio & Desktop Web Audio Mastering Graph
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
   private webAudioActive = false;
+  private nativeMobileAudioMode = false;
 
   private decks: Record<'A' | 'B', MusicDeck> | null = null;
   private activeDeckId: 'A' | 'B' = 'A';
 
-  // Session & Concurrency Guards (prevents duplicate breaks & stale audio overlap)
+  // Session & Concurrency Guards
   private sessionToken = 0;
   private trackCompletionLocked = false;
   private crossfadeInProgress = false;
   private recoveryInProgress = false;
   private consecutiveErrors = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private bgResumeTimer: ReturnType<typeof setTimeout> | null = null;
   private externalPauseHook: (() => void) | null = null;
   private listeners = new Set<SnapshotListener>();
   private catalogUnsub: (() => void) | null = null;
+  private visibilityBound = false;
   private booted = false;
 
   public registerExternalPauseHook(fn: () => void): void {
@@ -189,6 +268,7 @@ class ChancellorBroadcastEngine {
   public init(): void {
     if (this.booted || typeof window === 'undefined') return;
     this.booted = true;
+    this.nativeMobileAudioMode = isMobilePwaOrTouchDevice();
 
     this.historyByStation = {
       'all-eras': loadStationRotationHistory('all-eras'),
@@ -198,6 +278,7 @@ class ChancellorBroadcastEngine {
     this.loadListenerPrefs();
     this.activeStationId = this.listenerPrefs.stationId || 'all-eras';
     this.createAudioElements();
+    this.bindBackgroundContinuityGuards();
     this.refreshEligibleCatalog();
 
     this.catalogUnsub = MusicCatalogService.subscribe(() => {
@@ -210,6 +291,69 @@ class ChancellorBroadcastEngine {
     });
 
     void this.hydrateHealthFromServer();
+  }
+
+  /**
+   * Guarantees uninterrupted continuous audio when switching apps, tabs, or turning off
+   * the screen on iPhone / iPad (iOS Safari & Home Screen PWA) and Android PWAs.
+   */
+  private bindBackgroundContinuityGuards(): void {
+    if (this.visibilityBound || typeof document === 'undefined' || typeof window === 'undefined') return;
+    this.visibilityBound = true;
+
+    const keepBroadcastAlive = () => {
+      if (!this.listenerPowerOn || this.phase === 'paused' || this.phase === 'off' || this.phase === 'offline') {
+        return;
+      }
+
+      if (this.audioCtx && this.audioCtx.state !== 'running') {
+        void this.audioCtx.resume().catch(() => { });
+      }
+
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'playing';
+        } catch { }
+      }
+
+      // Resume Chancellor voice if speaking mid-commercial or welcome
+      if (this.chancellorSpeaking) {
+        keepChancellorVoiceAliveInBackground();
+      }
+
+      // Resume active music deck (and incoming deck if mid-15s crossfade!)
+      if (this.decks && (this.phase === 'playing' || this.phase === 'crossfading')) {
+        const active = this.decks[this.activeDeckId];
+        if (active.track && active.audio.src && !active.audio.ended && active.audio.paused) {
+          void active.audio.play().catch(() => { });
+        }
+        if (this.activeCrossfade) {
+          const incoming = this.decks[this.activeCrossfade.inDeckId];
+          if (incoming.track && incoming.audio.src && !incoming.audio.ended && incoming.audio.paused) {
+            void incoming.audio.play().catch(() => { });
+          }
+          this.advanceActiveCrossfade();
+        }
+      }
+
+      // Secondary mobile iOS/Android screen-lock tick retry (350ms)
+      if (this.bgResumeTimer) clearTimeout(this.bgResumeTimer);
+      this.bgResumeTimer = setTimeout(() => {
+        if (!this.listenerPowerOn || this.phase === 'paused' || !this.decks) return;
+        if (this.chancellorSpeaking) keepChancellorVoiceAliveInBackground();
+        if (this.phase === 'playing' || this.phase === 'crossfading') {
+          const active = this.decks[this.activeDeckId];
+          if (active.track && active.audio.src && !active.audio.ended && active.audio.paused) {
+            void active.audio.play().catch(() => { });
+          }
+        }
+      }, 350);
+    };
+
+    document.addEventListener('visibilitychange', keepBroadcastAlive);
+    window.addEventListener('pageshow', keepBroadcastAlive);
+    window.addEventListener('pagehide', keepBroadcastAlive);
+    window.addEventListener('focus', keepBroadcastAlive);
   }
 
   private getActiveHistory(): RadioRotationHistory {
@@ -228,8 +372,8 @@ class ChancellorBroadcastEngine {
         const parsed = JSON.parse(raw);
         const validStation =
           parsed?.stationId === '70s-80s' ||
-          parsed?.stationId === '90s-2000s' ||
-          parsed?.stationId === 'all-eras'
+            parsed?.stationId === '90s-2000s' ||
+            parsed?.stationId === 'all-eras'
             ? (parsed.stationId as RadioStationId)
             : 'all-eras';
         this.listenerPrefs = {
@@ -376,7 +520,6 @@ class ChancellorBroadcastEngine {
     this.config = next;
     this.syncTtsConfigMetrics();
 
-    // Respect Global Administrator Station Offline Control immediately without destroying history/queues
     if (!next.stationEnabled) {
       if (wasEnabled || this.listenerPowerOn || this.phase !== 'offline') {
         this.sessionToken++;
@@ -386,6 +529,7 @@ class ChancellorBroadcastEngine {
         this.chancellorSpeaking = false;
         this.activeCommercialTitle = null;
         this.crossfadeInProgress = false;
+        this.activeCrossfade = null;
         this.trackCompletionLocked = false;
         this.phase = 'offline';
         this.errorMessage = next.stationOfflineMessage || OFFICIAL_RADIO_IDENTITY.defaultOfflineMessage;
@@ -395,9 +539,20 @@ class ChancellorBroadcastEngine {
       this.errorMessage = null;
     }
 
-    // Do NOT interrupt a currently playing song when voice/config changes — apply at next transition!
     this.refreshEligibleCatalog();
     this.emit();
+  }
+
+  private clearPreparedBuffers(): void {
+    if (this.preparedBreak?.predecodedBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.preparedBreak.predecodedBlobUrl);
+      } catch { }
+    }
+    this.preparedBreak = null;
+    this.prepareBreakInFlightForId = null;
+    this.preloadedNext = null;
+    this.preloadNextInFlightForId = null;
   }
 
   public selectStation(stationId: RadioStationId): void {
@@ -408,8 +563,9 @@ class ChancellorBroadcastEngine {
     this.listenerPrefs = { ...this.listenerPrefs, stationId: stationDef.id };
     this.saveListenerPrefs();
 
-    // Clear previous station's queue immediately so old-station tracks NEVER enter the new queue
+    // Clear previous station's queue & preloads so old-station tracks NEVER enter the new queue
     this.upNext = [];
+    this.clearPreparedBuffers();
     this.errorMessage = null;
     this.refreshEligibleCatalog();
 
@@ -425,8 +581,7 @@ class ChancellorBroadcastEngine {
           ? `No verified ${stationDef.decadeLabel} Neo Soul / R&B tracks are currently available in the catalog. Add verified release years to enable this station.`
           : 'No eligible Neo Soul / R&B tracks found in the catalog.';
     } else if (this.listenerPowerOn && (this.phase === 'playing' || this.phase === 'crossfading')) {
-      // Do NOT interrupt the currently playing song — queue the new station seamlessly for the next track!
-      this.pendingStationNotice = `Switched to ${stationDef.name}. Current song will finish smoothly before transitioning.`;
+      this.pendingStationNotice = `Switched to ${stationDef.name}. Next mix blend will transition smoothly into this channel.`;
     } else {
       this.pendingStationNotice = null;
     }
@@ -540,7 +695,6 @@ class ChancellorBroadcastEngine {
       });
     }
 
-    // Keep idle welcome display synchronized with actual upcoming track (never static example song)
     if (!this.listenerPowerOn && !this.chancellorSpeaking && this.upNext[0]) {
       this.chancellorScript = formatLiveWelcomeScript({
         template: this.config.welcomeScript,
@@ -555,20 +709,72 @@ class ChancellorBroadcastEngine {
   private createAudioElements(): void {
     if (typeof window === 'undefined' || this.decks) return;
 
+    const ensureDomHost = (): HTMLElement | null => {
+      if (typeof document === 'undefined' || !document.body) return null;
+      let host = document.getElementById('chancetek-ai-radio-audio-host');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'chancetek-ai-radio-audio-host';
+        host.setAttribute('aria-hidden', 'true');
+        host.style.cssText =
+          'position:fixed;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;';
+        document.body.appendChild(host);
+      }
+      return host;
+    };
+
     const makeDeck = (id: 'A' | 'B'): MusicDeck => {
-      const audio = new Audio();
+      const audio = document.createElement('audio');
       audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
       (audio as any).playsInline = true;
       audio.setAttribute('playsinline', 'true');
       audio.setAttribute('webkit-playsinline', 'true');
+      audio.setAttribute('x-webkit-airplay', 'allow');
+      ensureDomHost()?.appendChild(audio);
+
+      // Native audio `timeupdate` drives 15s mix blends & commercial pre-fetch even when screen is off!
+      audio.addEventListener('timeupdate', () => {
+        if (!this.listenerPowerOn) return;
+        if (id === this.activeDeckId) {
+          this.onBroadcastTick();
+        } else if (this.activeCrossfade && this.activeCrossfade.inDeckId === id) {
+          this.advanceActiveCrossfade();
+        }
+      });
+
+      // Mobile PWA screen-lock / app-switch pause recovery guard
+      audio.addEventListener('pause', () => {
+        if (
+          id === this.activeDeckId &&
+          this.listenerPowerOn &&
+          this.phase !== 'paused' &&
+          this.phase !== 'off' &&
+          this.phase !== 'offline' &&
+          !this.crossfadeInProgress &&
+          !audio.ended &&
+          audio.src &&
+          audio.src !== SILENT_WAV_DATA_URI &&
+          typeof document !== 'undefined' &&
+          document.hidden
+        ) {
+          if (this.audioCtx && this.audioCtx.state !== 'running') {
+            void this.audioCtx.resume().catch(() => { });
+          }
+          void audio.play().catch(() => { });
+        }
+      });
+
       return {
         id,
         audio,
         sourceNode: null,
+        bassEqNode: null,
         gainNode: null,
         track: null,
+        loadedUrl: '',
         gainValue: id === 'A' ? 1 : 0,
+        autoplayUnlocked: false,
       };
     };
 
@@ -578,11 +784,65 @@ class ChancellorBroadcastEngine {
     };
   }
 
+  /**
+   * Synchronously unlocks BOTH Deck A and Deck B inside the user tap gesture so iOS Safari
+   * and Android Chrome NEVER reject background Track 2..N transitions with NotAllowedError!
+   */
+  private unlockDecksInUserGesture(): void {
+    if (typeof window === 'undefined' || !this.decks) return;
+
+    for (const id of ['A', 'B'] as const) {
+      const deck = this.decks[id];
+      if (deck.autoplayUnlocked) continue;
+      if (!deck.audio.paused && deck.audio.src && deck.audio.src !== SILENT_WAV_DATA_URI) {
+        deck.autoplayUnlocked = true;
+        continue;
+      }
+
+      const prevMuted = deck.audio.muted;
+      try {
+        if (!deck.audio.src) {
+          deck.audio.src = SILENT_WAV_DATA_URI;
+        }
+        deck.audio.muted = true;
+        const p = deck.audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (deck.audio.src === SILENT_WAV_DATA_URI) {
+              deck.audio.pause();
+              try {
+                deck.audio.currentTime = 0;
+              } catch { }
+            }
+            deck.audio.muted = prevMuted;
+            deck.autoplayUnlocked = true;
+          }).catch(() => {
+            deck.audio.muted = prevMuted;
+          });
+        } else {
+          deck.audio.muted = prevMuted;
+        }
+      } catch {
+        deck.audio.muted = prevMuted;
+      }
+    }
+  }
+
   private ensureWebAudioGraph(): boolean {
     if (typeof window === 'undefined' || !this.decks) return false;
+
+    // CRITICAL MOBILE PWA FIX:
+    // On iOS Safari / iPhone / iPad / Android PWAs, routing <audio> through AudioContext causes
+    // iOS to immediately suspend/silence playback the moment the user switches apps or locks screen.
+    // Staying in native OS <audio> mode guarantees continuous background playback + smooth native crossfades!
+    if (this.nativeMobileAudioMode) {
+      this.webAudioActive = false;
+      return false;
+    }
+
     if (this.audioCtx && this.webAudioActive) {
       if (this.audioCtx.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => { });
       }
       return true;
     }
@@ -600,7 +860,7 @@ class ChancellorBroadcastEngine {
       this.compressor.release.value = 0.14;
 
       this.masterGain = this.audioCtx.createGain();
-      this.masterGain.gain.value = this.isMuted ? 0 : this.volume;
+      this.masterGain.gain.value = this.isMuted ? 0 : this.volume * this.duckMultiplier;
 
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 128;
@@ -614,15 +874,23 @@ class ChancellorBroadcastEngine {
       for (const id of ['A', 'B'] as const) {
         const d = this.decks[id];
         d.sourceNode = this.audioCtx.createMediaElementSource(d.audio);
+        // Pro DJ Bass-Swap LowShelf EQ filter for velvet 15-second blends without low-end mud
+        d.bassEqNode = this.audioCtx.createBiquadFilter();
+        d.bassEqNode.type = 'lowshelf';
+        d.bassEqNode.frequency.value = 210;
+        d.bassEqNode.gain.value = 0;
+
         d.gainNode = this.audioCtx.createGain();
         d.gainNode.gain.value = id === this.activeDeckId ? 1 : 0;
-        d.sourceNode.connect(d.gainNode);
+
+        d.sourceNode.connect(d.bassEqNode);
+        d.bassEqNode.connect(d.gainNode);
         d.gainNode.connect(this.compressor);
       }
 
       this.webAudioActive = true;
       if (this.audioCtx.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => { });
       }
       return true;
     } catch {
@@ -631,15 +899,24 @@ class ChancellorBroadcastEngine {
     }
   }
 
-  private setDeckGain(deck: MusicDeck, value: number): void {
+  private setDeckGain(deck: MusicDeck, value: number, bassDb = 0): void {
     const clamped = Math.max(0, Math.min(1, value));
     deck.gainValue = clamped;
     if (this.webAudioActive && deck.gainNode && this.audioCtx) {
-      deck.gainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.03);
+      deck.gainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.035);
+      if (deck.bassEqNode) {
+        deck.bassEqNode.gain.setTargetAtTime(bassDb, this.audioCtx.currentTime, 0.08);
+      }
       deck.audio.volume = 1;
     } else {
-      deck.audio.volume = this.isMuted ? 0 : clamped * this.volume;
+      const effectiveVol = this.isMuted ? 0 : clamped * this.volume * this.duckMultiplier;
+      deck.audio.volume = Math.max(0, Math.min(1, effectiveVol));
     }
+  }
+
+  private setMusicDuck(multiplier: number): void {
+    this.duckMultiplier = Math.max(0.18, Math.min(1, multiplier));
+    this.syncOutputVolume();
   }
 
   private async resolvePlayableTrackUrl(track: EligibleRadioTrack): Promise<string> {
@@ -658,8 +935,6 @@ class ChancellorBroadcastEngine {
       audioUrl: rawUrl,
     });
     const candidate = authentic || rawUrl;
-    // Route cross-origin Firebase Storage / GCS URLs through ChanceTEK One's same-origin
-    // CORS-safe streaming proxy (/api/djchancemix/stream) so Web Audio DSP & crossfade never fail CORS
     return toCorsSafeDJAudioUrl(candidate);
   }
 
@@ -730,20 +1005,20 @@ class ChancellorBroadcastEngine {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   // ── Public Listener Power Controls (ON / OFF) & Broadcast Transport ────────
 
   public async turnOn(): Promise<void> {
-    // Synchronously unlock Chancellor voice audio inside the user click gesture before any awaits
+    // Synchronously unlock Voice Audio + Deck A + Deck B inside the tap gesture BEFORE any awaits!
     unlockChancellorAudioInGesture();
     this.init();
+    this.unlockDecksInUserGesture();
     this.errorMessage = null;
     this.statusNotice = null;
     this.pendingStationNotice = null;
 
-    // Check Global Administrator Station Availability
     if (!this.config.stationEnabled) {
       this.listenerPowerOn = false;
       this.phase = 'offline';
@@ -767,15 +1042,17 @@ class ChancellorBroadcastEngine {
 
     const token = ++this.sessionToken;
     this.stopAllAudioElements();
+    this.clearPreparedBuffers();
     this.trackCompletionLocked = false;
     this.crossfadeInProgress = false;
+    this.activeCrossfade = null;
     this.recoveryInProgress = false;
     this.consecutiveErrors = 0;
     this.completedSongsSinceBreak = 0;
+    this.duckMultiplier = 1;
     this.currentTrackRetries.clear();
     this.lastAnnouncedTrackId = null;
 
-    // Fresh randomized rotation strictly for the selected station
     this.upNext = [];
     this.refreshEligibleCatalog();
 
@@ -811,43 +1088,84 @@ class ChancellorBroadcastEngine {
       `Hosted by Chancellor · Opening with "${openingTrack.title}" by ${openingTrack.artistName}`
     );
 
+    // Pre-buffer Song 1 immediately IN PARALLEL so there is ZERO gap when Welcome finishes!
+    const preloadedOpeningUrlPromise = this.resolvePlayableTrackUrl(openingTrack).then((url) => {
+      if (this.decks && this.sessionToken === token && url) {
+        const d = this.decks[this.activeDeckId];
+        d.track = openingTrack;
+        d.loadedUrl = url;
+        d.audio.src = url;
+        d.audio.load();
+      }
+      return url;
+    });
+
+    let song1AlreadyStarted = false;
+    const startOpeningTrackNow = (fadeIn: boolean) => {
+      if (song1AlreadyStarted || this.sessionToken !== token || !this.listenerPowerOn) return;
+      song1AlreadyStarted = true;
+      void preloadedOpeningUrlPromise.then((url) => {
+        if (this.sessionToken !== token || !this.listenerPowerOn) return;
+        void this.playTrackOnActiveDeck(openingTrack, token, fadeIn, url);
+      });
+    };
+
     if (this.config.welcomeEnabled && this.config.ttsEnabled) {
       this.phase = 'welcome';
       this.chancellorSpeaking = true;
       this.chancellorSegmentLabel = `Chancellor — Station Welcome (${stationDef.shortName})`;
       this.lastAnnouncedTrackId = openingTrack.id;
+      this.updateMediaSession(openingTrack);
       this.emit();
 
-      await this.speakChancellorSegment(token, {
-        segmentType: 'station-welcome',
-        stationId: this.activeStationId,
-        upcomingTrack: {
-          title: openingTrack.title,
-          artistName: openingTrack.artistName,
-          albumTitle: openingTrack.albumTitle,
-          genre: openingTrack.subgenre,
+      await this.speakChancellorSegment(
+        token,
+        {
+          segmentType: 'station-welcome',
+          stationId: this.activeStationId,
+          upcomingTrack: {
+            title: openingTrack.title,
+            artistName: openingTrack.artistName,
+            albumTitle: openingTrack.albumTitle,
+            genre: openingTrack.subgenre,
+          },
         },
-      });
+        {
+          // Start gently blending Song 1 underneath Chancellor's closing 1.2s breath — ZERO silence!
+          nearEndLeadSec: 1.2,
+          onNearEnd: () => startOpeningTrackNow(true),
+        }
+      );
     } else {
       this.emit();
     }
 
     if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-    await this.playTrackOnActiveDeck(openingTrack, token, false);
+    if (!song1AlreadyStarted) {
+      const openingUrl = await preloadedOpeningUrlPromise;
+      await this.playTrackOnActiveDeck(openingTrack, token, false, openingUrl);
+    }
   }
 
   public turnOff(): void {
     this.sessionToken++;
     this.listenerPowerOn = false;
     this.stopTickLoop();
+    if (this.bgResumeTimer) {
+      clearTimeout(this.bgResumeTimer);
+      this.bgResumeTimer = null;
+    }
+    this.clearPreparedBuffers();
     this.stopAllAudioElements(true);
     this.phase = this.config.stationEnabled ? 'off' : 'offline';
     this.chancellorSpeaking = false;
     this.chancellorSegmentLabel = 'OFF AIR';
     this.activeCommercialTitle = null;
     this.crossfadeInProgress = false;
+    this.activeCrossfade = null;
     this.trackCompletionLocked = false;
     this.recoveryInProgress = false;
+    this.duckMultiplier = 1;
     this.pendingStationNotice = null;
     this.statusNotice = null;
     this.syncTtsConfigMetrics();
@@ -867,7 +1185,6 @@ class ChancellorBroadcastEngine {
     }
   }
 
-  /** Backward-compatible aliases */
   public async tuneIn(): Promise<void> {
     await this.turnOn();
   }
@@ -888,15 +1205,19 @@ class ChancellorBroadcastEngine {
     const activeDeck = this.decks?.[this.activeDeckId];
     if (this.phase === 'paused') {
       if (this.audioCtx?.state === 'suspended') {
-        void this.audioCtx.resume().catch(() => {});
+        void this.audioCtx.resume().catch(() => { });
       }
       if (this.chancellorSpeaking) {
         this.phase = this.activeCommercialTitle ? 'commercial-break' : 'dj-intro';
         resumeChancellorVoice();
-      } else if (activeDeck && activeDeck.track) {
-        this.phase = 'playing';
+      }
+      if (activeDeck && activeDeck.track && this.phase !== 'commercial-break') {
+        this.phase = this.activeCrossfade ? 'crossfading' : 'playing';
         this.lastProgressChangeMs = Date.now();
-        void activeDeck.audio.play().catch(() => {});
+        void activeDeck.audio.play().catch(() => { });
+        if (this.activeCrossfade && this.decks) {
+          void this.decks[this.activeCrossfade.inDeckId].audio.play().catch(() => { });
+        }
         this.startTickLoop();
       }
       this.emit();
@@ -915,12 +1236,15 @@ class ChancellorBroadcastEngine {
     if (!this.listenerPowerOn || !this.config.stationEnabled || !this.decks) return;
     const token = ++this.sessionToken;
     this.stopTickLoop();
+    this.clearPreparedBuffers();
     this.stopAllAudioElements();
     this.chancellorSpeaking = false;
     this.activeCommercialTitle = null;
     this.crossfadeInProgress = false;
+    this.activeCrossfade = null;
     this.trackCompletionLocked = false;
     this.recoveryInProgress = false;
+    this.duckMultiplier = 1;
     this.pendingStationNotice = null;
     this.statusNotice = null;
 
@@ -930,19 +1254,21 @@ class ChancellorBroadcastEngine {
       return;
     }
 
-    // Skipped tracks NEVER count as completed songs toward the 3-song commercial counter!
     await this.playTrackOnActiveDeck(next, token, false);
   }
 
   public async triggerManualCommercialBreakPreview(): Promise<void> {
     if (!this.listenerPowerOn || !this.config.stationEnabled || !this.decks) return;
     unlockChancellorAudioInGesture();
+    this.unlockDecksInUserGesture();
     const token = ++this.sessionToken;
     this.stopTickLoop();
     this.stopAllAudioElements();
     this.crossfadeInProgress = false;
+    this.activeCrossfade = null;
     this.trackCompletionLocked = false;
     this.recoveryInProgress = false;
+    this.duckMultiplier = 1;
     await this.runCommercialBreak(token);
   }
 
@@ -961,6 +1287,7 @@ class ChancellorBroadcastEngine {
 
   public reshuffleRotation(): void {
     const history = this.getActiveHistory();
+    this.clearPreparedBuffers();
     this.upNext = buildChancellorQueue({
       pool: this.eligiblePool,
       count: 6,
@@ -974,17 +1301,17 @@ class ChancellorBroadcastEngine {
   }
 
   private syncOutputVolume(): void {
-    const effective = this.isMuted ? 0 : this.volume;
+    const effective = this.isMuted ? 0 : this.volume * this.duckMultiplier;
     if (this.webAudioActive && this.masterGain && this.audioCtx) {
-      this.masterGain.gain.setTargetAtTime(effective, this.audioCtx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(effective, this.audioCtx.currentTime, 0.04);
     } else if (this.decks) {
-      this.decks.A.audio.volume = this.decks.A.gainValue * effective;
-      this.decks.B.audio.volume = this.decks.B.gainValue * effective;
+      this.decks.A.audio.volume = Math.max(0, Math.min(1, this.decks.A.gainValue * effective));
+      this.decks.B.audio.volume = Math.max(0, Math.min(1, this.decks.B.gainValue * effective));
     }
     setChancellorVoiceVolume(this.volume, this.isMuted);
   }
 
-  // ── Core Broadcast Playback, Stall Detection & Equal-Power Crossfade ───────
+  // ── Core Broadcast Playback, Proactive Pre-Buffering & 15s DJ Blend ────────
 
   private attachDeckLifecycleListeners(
     deck: MusicDeck,
@@ -994,11 +1321,18 @@ class ChancellorBroadcastEngine {
     deck.audio.onended = () => {
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
+      // If this deck was the outgoing deck in an active 15s crossfade, finalize cleanly!
+      if (this.activeCrossfade && this.activeCrossfade.outDeckId === deck.id) {
+        this.finalizeActiveCrossfade();
+        return;
+      }
+
+      if (deck.id !== this.activeDeckId) return;
+
       const cur = deck.audio.currentTime || 0;
       const dur = Number.isFinite(deck.audio.duration) ? deck.audio.duration : 0;
       const expected = track.duration || 0;
 
-      // Detect invalid duration or unexpected premature stream termination
       const isPrematureFailure =
         (cur < 3 && dur <= 3) ||
         (expected >= 45 && cur < 6 && dur < 10);
@@ -1017,6 +1351,7 @@ class ChancellorBroadcastEngine {
 
     deck.audio.onerror = () => {
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
+      if (deck.id !== this.activeDeckId) return;
       const mediaErr = deck.audio.error;
       const codeMap: Record<number, string> = {
         1: 'Playback aborted by browser',
@@ -1032,7 +1367,8 @@ class ChancellorBroadcastEngine {
   private async playTrackOnActiveDeck(
     track: EligibleRadioTrack,
     token: number,
-    fadeIn: boolean
+    fadeIn: boolean,
+    preResolvedUrl?: string
   ): Promise<void> {
     if (!this.decks || this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) {
       return;
@@ -1044,21 +1380,23 @@ class ChancellorBroadcastEngine {
     other.audio.onended = null;
     other.audio.onerror = null;
     other.audio.pause();
-    this.setDeckGain(other, 0);
+    this.setDeckGain(other, 0, 0);
 
     this.currentTrack = track;
     this.trackCompletionLocked = false;
     this.crossfadeInProgress = false;
+    this.activeCrossfade = null;
     this.recoveryInProgress = false;
-    this.chancellorSpeaking = false;
-    this.activeCommercialTitle = null;
+    if (!fadeIn) {
+      this.chancellorSpeaking = false;
+      this.activeCommercialTitle = null;
+    }
     this.pendingStationNotice = null;
     this.statusNotice = null;
     this.phase = 'playing';
     this.errorMessage = null;
     this.lastObservedCurrentTime = -1;
     this.lastProgressChangeMs = Date.now();
-    this.trackPlayStartedMs = Date.now();
 
     this.recordTrackHistory(track);
     this.appendLog(
@@ -1070,7 +1408,7 @@ class ChancellorBroadcastEngine {
     this.emit();
 
     try {
-      const playableUrl = await this.resolvePlayableTrackUrl(track);
+      const playableUrl = preResolvedUrl || (await this.resolvePlayableTrackUrl(track));
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
       if (!playableUrl || playableUrl.trim().length === 0) {
@@ -1081,23 +1419,27 @@ class ChancellorBroadcastEngine {
       deck.track = track;
       deck.audio.onended = null;
       deck.audio.onerror = null;
-      deck.audio.src = playableUrl;
-      deck.audio.load();
-      this.setDeckGain(deck, fadeIn ? 0.05 : 1);
+      if (deck.loadedUrl !== playableUrl || deck.audio.src !== playableUrl) {
+        deck.loadedUrl = playableUrl;
+        deck.audio.src = playableUrl;
+        deck.audio.load();
+      }
+      this.setDeckGain(deck, fadeIn ? 0.08 : 1, 0);
 
       this.attachDeckLifecycleListeners(deck, track, token);
 
       await deck.audio.play();
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
+      deck.autoplayUnlocked = true;
       this.consecutiveErrors = 0;
       this.currentTrackRetries.delete(track.id);
       this.lastProgressChangeMs = Date.now();
 
       if (fadeIn) {
-        this.animateFadeIn(deck, 1.4, token);
+        this.animateFadeIn(deck, 2.2, token);
       } else {
-        this.setDeckGain(deck, 1);
+        this.setDeckGain(deck, 1, 0);
       }
 
       this.startTickLoop();
@@ -1109,19 +1451,165 @@ class ChancellorBroadcastEngine {
     }
   }
 
+  /**
+   * Wall-clock smooth fade-in (works even when screen is locked / backgrounded — never uses frozen rAF!).
+   */
   private animateFadeIn(deck: MusicDeck, durationSec: number, token: number): void {
     const startMs = Date.now();
-    const totalMs = Math.max(250, durationSec * 1000);
+    const totalMs = Math.max(400, durationSec * 1000);
     const step = () => {
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
       const p = Math.min(1, (Date.now() - startMs) / totalMs);
-      this.setDeckGain(deck, Math.sin(p * Math.PI * 0.5));
-      if (p < 1) requestAnimationFrame(step);
+      const s = p * p * (3 - 2 * p);
+      this.setDeckGain(deck, Math.max(0.08, Math.sin(s * Math.PI * 0.5)), 0);
+      if (p < 1) {
+        setTimeout(step, 50);
+      }
     };
-    if (typeof requestAnimationFrame !== 'undefined') {
-      requestAnimationFrame(step);
-    } else {
-      this.setDeckGain(deck, 1);
+    step();
+  }
+
+  // ── Proactive Zero-Gap Preloading (Next Track & Commercial Break) ──────────
+
+  private async preloadNextSongOnStandby(forActiveTrackId: string, token: number): Promise<void> {
+    if (!this.decks || this.preloadNextInFlightForId === forActiveTrackId) return;
+    if (this.preloadedNext?.forActiveTrackId === forActiveTrackId) return;
+    this.preloadNextInFlightForId = forActiveTrackId;
+
+    try {
+      const nextTrack = this.popNextTrack(forActiveTrackId);
+      if (!nextTrack || this.sessionToken !== token) return;
+
+      const playableUrl = await this.resolvePlayableTrackUrl(nextTrack);
+      if (!playableUrl || this.sessionToken !== token) return;
+
+      const standbyId: 'A' | 'B' = this.activeDeckId === 'A' ? 'B' : 'A';
+      const standbyDeck = this.decks[standbyId];
+      if (!this.crossfadeInProgress) {
+        standbyDeck.audio.onended = null;
+        standbyDeck.audio.onerror = null;
+        standbyDeck.track = nextTrack;
+        standbyDeck.loadedUrl = playableUrl;
+        standbyDeck.audio.src = playableUrl;
+        standbyDeck.audio.load();
+        this.setDeckGain(standbyDeck, 0, 0);
+      }
+
+      this.preloadedNext = {
+        forActiveTrackId,
+        deckId: standbyId,
+        track: nextTrack,
+        playableUrl,
+      };
+    } catch {
+      // Non-fatal — crossfade will still resolve dynamically if needed
+    }
+  }
+
+  /**
+   * Proactively synthesizes the Commercial Break + preloads Song 4 while Song 3 still has
+   * ~28 seconds left, guaranteeing 0ms commercial start when Song 3 finishes (ZERO dead air!).
+   */
+  private async prepareUpcomingCommercialBreak(forTrackId: string, token: number): Promise<void> {
+    if (this.prepareBreakInFlightForId === forTrackId) return;
+    if (this.preparedBreak?.forTrackId === forTrackId) return;
+    this.prepareBreakInFlightForId = forTrackId;
+
+    try {
+      const history = this.getActiveHistory();
+      const spot = pickNextApprovedCommercial(
+        this.config.commercials,
+        history.recentCommercialIds
+      );
+
+      const includeWeather =
+        this.config.weatherEnabled &&
+        this.listenerPrefs.weatherEnabled &&
+        Boolean(this.weatherReport?.available);
+
+      let entertainmentItem: VerifiedEntertainmentHeadline | null = null;
+      if (
+        this.config.entertainmentEnabled &&
+        this.listenerPrefs.entertainmentEnabled &&
+        this.entertainmentReport?.available &&
+        this.entertainmentReport.items.length > 0
+      ) {
+        const nextIdx = (this.lastEntertainmentIdx + 1) % this.entertainmentReport.items.length;
+        entertainmentItem = this.entertainmentReport.items[nextIdx];
+      }
+
+      const upcomingTrack = this.popNextTrack(forTrackId);
+      let upcomingPlayableUrl: string | null = null;
+
+      // Preload Song 4 onto standby deck while Song 3 is finishing!
+      if (upcomingTrack && this.decks) {
+        upcomingPlayableUrl = await this.resolvePlayableTrackUrl(upcomingTrack);
+        if (this.sessionToken !== token) return;
+        if (upcomingPlayableUrl && !this.crossfadeInProgress) {
+          const standbyId: 'A' | 'B' = this.activeDeckId === 'A' ? 'B' : 'A';
+          const standbyDeck = this.decks[standbyId];
+          standbyDeck.audio.onended = null;
+          standbyDeck.audio.onerror = null;
+          standbyDeck.track = upcomingTrack;
+          standbyDeck.loadedUrl = upcomingPlayableUrl;
+          standbyDeck.audio.src = upcomingPlayableUrl;
+          standbyDeck.audio.load();
+          this.setDeckGain(standbyDeck, 0, 0);
+        }
+      }
+
+      let script = spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding;
+      let audioUrl: string | null = spot?.audioUrl || null;
+      let predecodedBlobUrl: string | null = null;
+      let modelUsed: string | null = null;
+      let ttsError: string | null = null;
+
+      if (!spot?.audioUrl && this.config.ttsEnabled) {
+        const body = await this.fetchChancellorTtsWithRetry({
+          segmentType: 'commercial-break',
+          stationId: this.activeStationId,
+          commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
+          weather: includeWeather ? this.weatherReport : null,
+          entertainment: entertainmentItem,
+          upcomingTrack: upcomingTrack
+            ? {
+              title: upcomingTrack.title,
+              artistName: upcomingTrack.artistName,
+              albumTitle: upcomingTrack.albumTitle,
+              genre: upcomingTrack.subgenre,
+            }
+            : undefined,
+        });
+        if (this.sessionToken !== token) return;
+
+        if (body?.script) script = body.script;
+        if (body?.audioUrl) {
+          audioUrl = body.audioUrl;
+          if (body.audioUrl.startsWith('data:audio/')) {
+            predecodedBlobUrl = dataUriToBlobUrl(body.audioUrl);
+          }
+        }
+        modelUsed = body?.modelUsed || null;
+        ttsError = body?.ttsError || null;
+      }
+
+      this.preparedBreak = {
+        forTrackId,
+        stationId: this.activeStationId,
+        spot,
+        upcomingTrack,
+        upcomingPlayableUrl,
+        script,
+        audioUrl,
+        predecodedBlobUrl,
+        modelUsed,
+        ttsError,
+        includeWeather,
+        weatherReport: includeWeather ? this.weatherReport : null,
+        entertainmentItem,
+      };
+    } catch {
+      // Fallback: runCommercialBreak will synthesize on-demand if pre-fetch failed
     }
   }
 
@@ -1136,8 +1624,6 @@ class ChancellorBroadcastEngine {
     this.recoveryInProgress = true;
     this.stopTickLoop();
 
-    // Immediately detach & release the failing deck so Chrome/Safari cannot re-trigger
-    // duplicate error events or repeated network requests while recovery runs
     if (this.decks) {
       const activeDeck = this.decks[this.activeDeckId];
       activeDeck.audio.onended = null;
@@ -1145,20 +1631,20 @@ class ChancellorBroadcastEngine {
       try {
         activeDeck.audio.pause();
         activeDeck.audio.removeAttribute('src');
+        activeDeck.loadedUrl = '';
         activeDeck.audio.load();
       } catch { }
     }
 
     const retriesSoFar = this.currentTrackRetries.get(failedTrack.id) || 0;
 
-    // Step 1: Controlled single retry on transient network/decode hiccup
     if (retriesSoFar < 1) {
       this.currentTrackRetries.set(failedTrack.id, retriesSoFar + 1);
       this.phase = 'reconnecting';
       this.statusNotice = `Reconnecting stream for "${failedTrack.title}" (retry 1/1)...`;
       this.emit();
 
-      await new Promise<void>((resolve) => setTimeout(resolve, 750));
+      await new Promise<void>((resolve) => setTimeout(resolve, 600));
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
       this.recoveryInProgress = false;
@@ -1166,7 +1652,6 @@ class ChancellorBroadcastEngine {
       return;
     }
 
-    // Step 2: Genuine track failure — mark skipped (NEVER increments commercial counter!) & suppress temporarily
     this.consecutiveErrors += 1;
     const prevSup = this.suppressedTracks.get(failedTrack.id);
     const totalFailures = (prevSup?.failureCount || 0) + 1;
@@ -1178,11 +1663,9 @@ class ChancellorBroadcastEngine {
     }
     this.currentTrackRetries.delete(failedTrack.id);
 
-    // Ensure failed track is purged from active Up Next queue
     this.upNext = this.upNext.filter((t) => t.id !== failedTrack.id);
     this.refreshEligibleCatalog();
 
-    // Prevent infinite skip loops if 5 consecutive different tracks fail
     if (this.consecutiveErrors >= 5) {
       this.recoveryInProgress = false;
       this.phase = 'error';
@@ -1206,7 +1689,6 @@ class ChancellorBroadcastEngine {
       return;
     }
 
-    // Step 3: Select next eligible track strictly from the current station
     const replacement = this.popNextTrack(failedTrack.id);
     const recoveryEvent: PlaybackRecoveryEvent = {
       id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1259,7 +1741,6 @@ class ChancellorBroadcastEngine {
     this.statusNotice = `Skipping unavailable stream — advancing smoothly to "${replacement.title}"...`;
     this.emit();
 
-    // Optional calm Chancellor recovery announcement (rate-limited, never spammed, silent if TTS unavailable)
     const canSpeakRecovery =
       this.config.ttsEnabled &&
       Date.now() - this.lastRecoveryTtsAt > RECOVERY_TTS_COOLDOWN_MS &&
@@ -1297,13 +1778,22 @@ class ChancellorBroadcastEngine {
     if (!this.decks || !this.listenerPowerOn || (this.phase !== 'playing' && this.phase !== 'crossfading')) {
       return;
     }
+
+    // Drive active 15-second DJ crossfade smoothly from wall-clock time (survives background throttling!)
+    if (this.activeCrossfade) {
+      this.advanceActiveCrossfade();
+      if (typeof document === 'undefined' || !document.hidden) {
+        this.emit();
+      }
+      return;
+    }
+
     const deck = this.decks[this.activeDeckId];
     if (!deck.track || deck.audio.paused) return;
 
     const now = Date.now();
     const cur = deck.audio.currentTime || 0;
 
-    // Real progress & buffering vs. genuine stall detector
     if (Math.abs(cur - this.lastObservedCurrentTime) > 0.05) {
       this.lastObservedCurrentTime = cur;
       this.lastProgressChangeMs = now;
@@ -1335,34 +1825,103 @@ class ChancellorBroadcastEngine {
       this.config
     );
 
-    const xfadeSec = Math.max(0, Math.min(10, this.config.crossfadeSeconds || 0));
+    const xfadeSec = Math.max(0, Math.min(25, this.config.crossfadeSeconds ?? 15));
+    const preloadTrigger = Math.max(PRELOAD_LEAD_SECONDS, xfadeSec + 12);
 
+    // 1. Proactive Zero-Gap Preparation (~30s remaining)
+    if (remaining <= preloadTrigger && remaining > 3 && !this.trackCompletionLocked && !this.recoveryInProgress) {
+      if (breakWillFollowThisSong) {
+        // Song 3: pre-synthesize the Commercial Break + pre-load Song 4 BEFORE Song 3 ends!
+        void this.prepareUpcomingCommercialBreak(deck.track.id, this.sessionToken);
+      } else {
+        // Song 1 / Song 2: pre-load the next song onto standby deck BEFORE the 15s mix point!
+        void this.preloadNextSongOnStandby(deck.track.id, this.sessionToken);
+      }
+    }
+
+    // 2. Song 3 -> Commercial Break ZERO-GAP Seamless Launch (fade final 2.4s tail straight into pre-buffered commercial!)
+    if (
+      breakWillFollowThisSong &&
+      !this.trackCompletionLocked &&
+      !this.recoveryInProgress &&
+      dur > 20 &&
+      remaining <= COMMERCIAL_OUTRO_BLEND_SEC &&
+      remaining > 0.15
+    ) {
+      void this.triggerSeamlessBreakAtSongTail(this.sessionToken, deck);
+      return;
+    }
+
+    // 3. Song -> Song 15-Second Continuous DJ Mix & Blend!
     if (
       !breakWillFollowThisSong &&
       !this.crossfadeInProgress &&
       !this.trackCompletionLocked &&
       !this.recoveryInProgress &&
       xfadeSec >= 1.5 &&
-      dur > xfadeSec + 10 &&
+      dur > xfadeSec + 8 &&
       remaining <= xfadeSec &&
       remaining > 0.4
     ) {
       void this.beginCrossfadeToNextSong(this.sessionToken, xfadeSec);
     }
 
-    this.emit();
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.emit();
+    }
+  }
+
+  /**
+   * Smoothly fades out the last 2.4s of Song 3 while IMMEDIATELY starting the pre-synthesized
+   * commercial break — ZERO dead air, ZERO pause, ZERO quiet moment!
+   */
+  private async triggerSeamlessBreakAtSongTail(token: number, outgoingDeck: MusicDeck): Promise<void> {
+    if (this.sessionToken !== token || this.trackCompletionLocked || !this.listenerPowerOn) return;
+    this.trackCompletionLocked = true;
+    this.stopTickLoop();
+
+    const finishedTrack = this.currentTrack;
+    this.completedSongsSinceBreak += 1;
+    this.totalSongsPlayed += 1;
+
+    if (finishedTrack) {
+      this.postHealthTelemetry({
+        kind: 'success',
+        stationId: this.activeStationId,
+        track: {
+          id: finishedTrack.id,
+          title: finishedTrack.title,
+          artistName: finishedTrack.artistName,
+          audioUrl: finishedTrack.audioUrl,
+        },
+      });
+    }
+
+    // Smoothly fade out the last 2.2s of Song 3 underneath Chancellor's opening word
+    outgoingDeck.audio.onended = null;
+    outgoingDeck.audio.onerror = null;
+    const fadeStartMs = Date.now();
+    const fadeMs = 2200;
+    const fadeOutTail = () => {
+      if (this.sessionToken !== token) return;
+      const p = Math.min(1, (Date.now() - fadeStartMs) / fadeMs);
+      this.setDeckGain(outgoingDeck, Math.cos(p * Math.PI * 0.5) * 0.45, 0);
+      if (p < 1) {
+        setTimeout(fadeOutTail, 60);
+      } else {
+        outgoingDeck.audio.pause();
+        this.setDeckGain(outgoingDeck, 0, 0);
+      }
+    };
+    fadeOutTail();
+
+    await this.runCommercialBreak(token, true);
   }
 
   private async beginCrossfadeToNextSong(token: number, xfadeSec: number): Promise<void> {
     if (!this.decks || this.crossfadeInProgress || this.sessionToken !== token || !this.listenerPowerOn) {
       return;
     }
-    const nextTrack = this.popNextTrack(this.currentTrack?.id);
-    if (!nextTrack) return;
-
-    this.crossfadeInProgress = true;
-    this.trackCompletionLocked = true;
-    this.phase = 'crossfading';
 
     const outDeckId = this.activeDeckId;
     const inDeckId: 'A' | 'B' = outDeckId === 'A' ? 'B' : 'A';
@@ -1370,21 +1929,44 @@ class ChancellorBroadcastEngine {
     const inDeck = this.decks[inDeckId];
     const completedTrack = outDeck.track;
 
+    // Reuse pre-buffered standby track if available (0ms instant start!)
+    let nextTrack: EligibleRadioTrack | null = null;
+    let nextUrl: string | null = null;
+    if (this.preloadedNext && this.preloadedNext.forActiveTrackId === completedTrack?.id) {
+      nextTrack = this.preloadedNext.track;
+      nextUrl = this.preloadedNext.playableUrl;
+      this.preloadedNext = null;
+    } else {
+      nextTrack = this.popNextTrack(this.currentTrack?.id);
+    }
+
+    if (!nextTrack) return;
+
+    this.crossfadeInProgress = true;
+    this.trackCompletionLocked = true;
+    this.phase = 'crossfading';
+
     try {
-      const nextUrl = await this.resolvePlayableTrackUrl(nextTrack);
+      const resolvedUrl = nextUrl || (await this.resolvePlayableTrackUrl(nextTrack));
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
       inDeck.track = nextTrack;
       inDeck.audio.onended = null;
       inDeck.audio.onerror = null;
-      inDeck.audio.src = nextUrl;
-      inDeck.audio.load();
-      this.setDeckGain(inDeck, 0.01);
+      if (inDeck.loadedUrl !== resolvedUrl || inDeck.audio.src !== resolvedUrl) {
+        inDeck.loadedUrl = resolvedUrl;
+        inDeck.audio.src = resolvedUrl;
+        inDeck.audio.load();
+      }
+      // Start incoming track smoothly underneath with subtle DJ bass trim
+      this.setDeckGain(inDeck, 0.02, -5);
 
       await inDeck.audio.play();
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
-      // Outgoing track genuinely completed -> increment commercial counter & record health success!
+      inDeck.autoplayUnlocked = true;
+
+      // Mark outgoing song as completed (Song 1 -> 2, or Song 2 -> 3)
       this.completedSongsSinceBreak += 1;
       this.totalSongsPlayed += 1;
       if (completedTrack) {
@@ -1400,58 +1982,177 @@ class ChancellorBroadcastEngine {
         });
       }
 
-      const startMs = Date.now();
-      const totalMs = Math.max(1200, xfadeSec * 1000);
+      // Compute exact crossfade duration clamped to remaining time on outgoing track
+      const outDur = Number.isFinite(outDeck.audio.duration) ? outDeck.audio.duration : completedTrack?.duration || 0;
+      const outRem = outDur > 0 ? Math.max(2, outDur - (outDeck.audio.currentTime || 0)) : xfadeSec;
+      const effectiveSec = Math.max(2, Math.min(xfadeSec, outRem));
 
-      await new Promise<void>((resolve) => {
-        const tickFade = () => {
-          if (this.sessionToken !== token || !this.listenerPowerOn) {
-            resolve();
-            return;
-          }
-          const p = Math.min(1, (Date.now() - startMs) / totalMs);
-          this.setDeckGain(outDeck, Math.cos(p * Math.PI * 0.5));
-          this.setDeckGain(inDeck, Math.sin(p * Math.PI * 0.5));
-          if (p >= 1) {
-            resolve();
-          } else {
-            setTimeout(tickFade, 40);
-          }
-        };
-        tickFade();
-      });
+      this.activeCrossfade = {
+        token,
+        outDeckId,
+        inDeckId,
+        outTrack: completedTrack,
+        inTrack: nextTrack,
+        startedAtMs: Date.now(),
+        durationMs: Math.round(effectiveSec * 1000),
+        xfadeSec: Math.round(effectiveSec * 10) / 10,
+      };
 
-      if (this.sessionToken !== token || !this.listenerPowerOn) return;
-
-      outDeck.audio.onended = null;
-      outDeck.audio.onerror = null;
-      outDeck.audio.pause();
-      this.setDeckGain(outDeck, 0);
-      this.setDeckGain(inDeck, 1);
-
-      this.activeDeckId = inDeckId;
+      // Update lock screen & Now Playing metadata cleanly as incoming song blends in
       this.currentTrack = nextTrack;
-      this.phase = 'playing';
-      this.pendingStationNotice = null;
-      this.statusNotice = null;
-      this.crossfadeInProgress = false;
-      this.trackCompletionLocked = false;
-      this.lastObservedCurrentTime = -1;
-      this.lastProgressChangeMs = Date.now();
-      this.recordTrackHistory(nextTrack);
-      this.appendLog(
-        'song',
-        `${nextTrack.title} — ${nextTrack.artistName}`,
-        `Smooth ${xfadeSec}s crossfade · ${nextTrack.subgenre}${nextTrack.releaseYear ? ` (${nextTrack.releaseYear})` : ''} · ${nextTrack.bpm} BPM`
-      );
       this.updateMediaSession(nextTrack);
-      this.attachDeckLifecycleListeners(inDeck, nextTrack, token);
       this.emit();
     } catch {
       this.crossfadeInProgress = false;
+      this.activeCrossfade = null;
       this.trackCompletionLocked = false;
       if (this.sessionToken === token && this.listenerPowerOn) {
         await this.playTrackOnActiveDeck(nextTrack, token, true);
+      }
+    }
+  }
+
+  /**
+   * Advances the 15-second S-curve equal-power DJ mix & blend based on real wall-clock elapsed time.
+   * Driven by BOTH setInterval AND native audio `timeupdate` so it remains silky-smooth even when
+   * mobile PWAs lock the screen or throttle timers!
+   */
+  private advanceActiveCrossfade(): void {
+    const xf = this.activeCrossfade;
+    if (!xf || !this.decks || this.sessionToken !== xf.token || !this.listenerPowerOn) return;
+
+    const outDeck = this.decks[xf.outDeckId];
+    const inDeck = this.decks[xf.inDeckId];
+    const elapsed = Date.now() - xf.startedAtMs;
+    const p = Math.max(0, Math.min(1, elapsed / xf.durationMs));
+
+    // Smoothstep S-curve equal-power DJ blend (zero volume dip, zero abrupt drop, velvet mix!)
+    const s = p * p * (3 - 2 * p);
+    const outGain = Math.cos(s * Math.PI * 0.5);
+    const inGain = Math.sin(s * Math.PI * 0.5);
+
+    // Subtle DJ Bass-Swap EQ on Desktop Web Audio (prevents clashing basslines during 15s blend)
+    const outBassDb = p > 0.35 ? -6 * ((p - 0.35) / 0.65) : 0;
+    const inBassDb = p < 0.6 ? -5 * (1 - p / 0.6) : 0;
+
+    this.setDeckGain(outDeck, outGain, outBassDb);
+    this.setDeckGain(inDeck, inGain, inBassDb);
+
+    if (p >= 1 || outDeck.audio.ended) {
+      this.finalizeActiveCrossfade();
+    }
+  }
+
+  private finalizeActiveCrossfade(): void {
+    const xf = this.activeCrossfade;
+    if (!xf || !this.decks || this.sessionToken !== xf.token) return;
+    this.activeCrossfade = null;
+
+    const outDeck = this.decks[xf.outDeckId];
+    const inDeck = this.decks[xf.inDeckId];
+
+    outDeck.audio.onended = null;
+    outDeck.audio.onerror = null;
+    outDeck.audio.pause();
+    this.setDeckGain(outDeck, 0, 0);
+    this.setDeckGain(inDeck, 1, 0);
+
+    this.activeDeckId = xf.inDeckId;
+    this.currentTrack = xf.inTrack;
+    this.phase = 'playing';
+    this.pendingStationNotice = null;
+    this.statusNotice = null;
+    this.crossfadeInProgress = false;
+    this.trackCompletionLocked = false;
+    this.lastObservedCurrentTime = inDeck.audio.currentTime || 0;
+    this.lastProgressChangeMs = Date.now();
+    this.recordTrackHistory(xf.inTrack);
+    this.appendLog(
+      'song',
+      `${xf.inTrack.title} — ${xf.inTrack.artistName}`,
+      `Smooth ${xf.xfadeSec}s DJ mix & blend · ${xf.inTrack.subgenre}${xf.inTrack.releaseYear ? ` (${xf.inTrack.releaseYear})` : ''} · ${xf.inTrack.bpm} BPM`
+    );
+    this.updateMediaSession(xf.inTrack);
+    this.attachDeckLifecycleListeners(inDeck, xf.inTrack, xf.token);
+    this.emit();
+
+    // Optional live DJ voiceover over the smooth song intro (ducks music gently — ZERO silence!)
+    const shouldVoiceOverlay =
+      this.config.ttsEnabled &&
+      this.lastAnnouncedTrackId !== xf.inTrack.id &&
+      (this.config.djIntroFrequency === 'every-song' ||
+        (this.config.djIntroFrequency === 'selective' && this.completedSongsSinceBreak === 2));
+
+    if (shouldVoiceOverlay) {
+      this.lastAnnouncedTrackId = xf.inTrack.id;
+      void this.playLiveVoiceoverOverMusic(xf.token, xf.outTrack, xf.inTrack);
+    }
+  }
+
+  /**
+   * Delivers Chancellor's live song intro right over the smooth intro of the newly blended song,
+   * gently ducking music to 28% while Chancellor speaks and gliding right back to 100% — ZERO pauses!
+   */
+  private async playLiveVoiceoverOverMusic(
+    token: number,
+    prevTrack: EligibleRadioTrack | null,
+    nextTrack: EligibleRadioTrack
+  ): Promise<void> {
+    if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+    try {
+      const body = await this.fetchChancellorTtsWithRetry({
+        segmentType: 'song-intro',
+        stationId: this.activeStationId,
+        previousTrack: prevTrack
+          ? { title: prevTrack.title, artistName: prevTrack.artistName }
+          : undefined,
+        upcomingTrack: {
+          title: nextTrack.title,
+          artistName: nextTrack.artistName,
+          albumTitle: nextTrack.albumTitle,
+          genre: nextTrack.subgenre,
+        },
+      });
+      if (this.sessionToken !== token || !this.listenerPowerOn || this.phase !== 'playing') return;
+      if (!body?.audioUrl && !this.config.allowBrowserVoiceFallback) return;
+
+      this.chancellorSpeaking = true;
+      this.chancellorSegmentLabel = 'Chancellor — Live DJ Mix Drop';
+      if (body?.script) this.chancellorScript = body.script;
+      this.ttsMetrics = {
+        ...this.ttsMetrics,
+        announcementsGenerated: this.ttsMetrics.announcementsGenerated + 1,
+        lastGeneratedText: (this.chancellorScript || '').slice(0, 220),
+        lastGeneratedAt: new Date().toISOString(),
+        lastModelUsed: body?.modelUsed || null,
+        djStatus: 'speaking',
+      };
+      this.setMusicDuck(0.28);
+      this.emit();
+
+      const playback = await playChancellorAudioOrFallback({
+        audioUrl: body?.audioUrl || null,
+        script: this.chancellorScript,
+        volume: this.volume,
+        isMuted: this.isMuted,
+        speed: this.config.chancellorVoiceSpeed,
+        allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+      });
+
+      if (this.sessionToken === token && playback.played) {
+        this.ttsMetrics = {
+          ...this.ttsMetrics,
+          announcementsPlayed: this.ttsMetrics.announcementsPlayed + 1,
+          lastSuccessAt: new Date().toISOString(),
+          serviceStatus: playback.mode === 'openai-tts' ? 'ready' : 'fallback',
+        };
+      }
+    } finally {
+      if (this.sessionToken === token) {
+        this.setMusicDuck(1);
+        this.chancellorSpeaking = false;
+        this.syncTtsConfigMetrics();
+        this.emit();
       }
     }
   }
@@ -1478,57 +2179,42 @@ class ChancellorBroadcastEngine {
       });
     }
 
-    // CORE REQUIREMENT: Commercial break fires strictly after N completed songs (default: 3)
+    // CORE REQUIREMENT: Commercial break fires IMMEDIATELY after Song 3 ends!
     if (shouldTriggerCommercialBreak(this.completedSongsSinceBreak, this.config)) {
       await this.runCommercialBreak(token);
       return;
     }
 
-    const nextTrack = this.popNextTrack(finishedTrack?.id);
+    // Immediate zero-gap fallback if crossfade didn't run (e.g. very short song or crossfade = 0)
+    let nextTrack: EligibleRadioTrack | null = null;
+    let preUrl: string | undefined;
+    if (this.preloadedNext && this.preloadedNext.forActiveTrackId === finishedTrack?.id) {
+      nextTrack = this.preloadedNext.track;
+      preUrl = this.preloadedNext.playableUrl;
+      this.preloadedNext = null;
+    } else {
+      nextTrack = this.popNextTrack(finishedTrack?.id);
+    }
+
     if (!nextTrack) {
       this.turnOff();
       return;
     }
 
-    // Selective Chancellor dynamic song intro (never speaks over music, never duplicates intro for same track)
-    const shouldVoiceIntro =
-      this.config.ttsEnabled &&
-      this.lastAnnouncedTrackId !== nextTrack.id &&
-      (this.config.djIntroFrequency === 'every-song' ||
-        (this.config.djIntroFrequency === 'selective' && this.completedSongsSinceBreak === 2));
-
-    if (shouldVoiceIntro) {
-      this.phase = 'dj-intro';
-      this.chancellorSpeaking = true;
-      this.chancellorSegmentLabel = 'Chancellor — Live DJ Song Introduction';
-      this.lastAnnouncedTrackId = nextTrack.id;
-      this.emit();
-
-      await this.speakChancellorSegment(token, {
-        segmentType: 'song-intro',
-        stationId: this.activeStationId,
-        previousTrack: finishedTrack
-          ? { title: finishedTrack.title, artistName: finishedTrack.artistName }
-          : undefined,
-        upcomingTrack: {
-          title: nextTrack.title,
-          artistName: nextTrack.artistName,
-          albumTitle: nextTrack.albumTitle,
-          genre: nextTrack.subgenre,
-        },
-      });
-    }
-
-    if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-    await this.playTrackOnActiveDeck(nextTrack, token, true);
+    await this.playTrackOnActiveDeck(nextTrack, token, false, preUrl);
   }
 
-  // ── Automated Commercial Break (Station ID + Weather + Entertainment) ──────
+  // ── Zero-Gap Automated Commercial Break (Immediate Start + Seamless Song 4 Blend) ─
 
-  private async runCommercialBreak(token: number): Promise<void> {
+  private async runCommercialBreak(token: number, keepOutgoingTailFading = false): Promise<void> {
     if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
 
-    this.stopAllAudioElements();
+    if (!keepOutgoingTailFading) {
+      this.stopAllAudioElements();
+    } else {
+      stopChancellorVoice();
+    }
+
     this.phase = 'commercial-break';
     this.chancellorSpeaking = true;
     this.totalCommercialBreaks += 1;
@@ -1536,11 +2222,19 @@ class ChancellorBroadcastEngine {
 
     this.postHealthTelemetry({ kind: 'break-aired', stationId: this.activeStationId });
 
+    // Consume proactively prepared break (0ms latency!) if available for this station
+    const prepared =
+      this.preparedBreak && this.preparedBreak.stationId === this.activeStationId
+        ? this.preparedBreak
+        : null;
+    this.preparedBreak = null;
+    this.prepareBreakInFlightForId = null;
+
     const history = this.getActiveHistory();
-    const spot = pickNextApprovedCommercial(
-      this.config.commercials,
-      history.recentCommercialIds
-    );
+    const spot =
+      prepared?.spot ||
+      pickNextApprovedCommercial(this.config.commercials, history.recentCommercialIds);
+
     if (spot) {
       history.recentCommercialIds = [
         spot.id,
@@ -1553,10 +2247,15 @@ class ChancellorBroadcastEngine {
     this.chancellorSegmentLabel = `Commercial Break · ${this.activeCommercialTitle}`;
 
     const includeWeather =
-      this.config.weatherEnabled && this.listenerPrefs.weatherEnabled && Boolean(this.weatherReport?.available);
+      prepared !== null
+        ? prepared.includeWeather
+        : this.config.weatherEnabled &&
+        this.listenerPrefs.weatherEnabled &&
+        Boolean(this.weatherReport?.available);
 
-    let entertainmentItem = null;
+    let entertainmentItem: VerifiedEntertainmentHeadline | null = prepared?.entertainmentItem || null;
     if (
+      prepared === null &&
       this.config.entertainmentEnabled &&
       this.listenerPrefs.entertainmentEnabled &&
       this.entertainmentReport?.available &&
@@ -1565,9 +2264,17 @@ class ChancellorBroadcastEngine {
       this.lastEntertainmentIdx =
         (this.lastEntertainmentIdx + 1) % this.entertainmentReport.items.length;
       entertainmentItem = this.entertainmentReport.items[this.lastEntertainmentIdx];
+    } else if (prepared?.entertainmentItem && this.entertainmentReport?.items.length) {
+      this.lastEntertainmentIdx =
+        (this.lastEntertainmentIdx + 1) % this.entertainmentReport.items.length;
     }
 
-    const upcomingTrack = this.popNextTrack(this.currentTrack?.id);
+    const upcomingTrack = prepared?.upcomingTrack || this.popNextTrack(this.currentTrack?.id);
+    const upcomingUrlPromise = prepared?.upcomingPlayableUrl
+      ? Promise.resolve(prepared.upcomingPlayableUrl)
+      : upcomingTrack
+        ? this.resolvePlayableTrackUrl(upcomingTrack)
+        : Promise.resolve('');
 
     this.appendLog(
       'commercial',
@@ -1585,7 +2292,23 @@ class ChancellorBroadcastEngine {
       this.appendLog('entertainment', `Entertainment — ${entertainmentItem.source}`, entertainmentItem.title);
     }
 
+    if (prepared?.script) {
+      this.chancellorScript = prepared.script;
+    }
     this.emit();
+
+    // Seamlessly start blending Song 4 underneath Chancellor's final 1.2s word — ZERO quiet moment!
+    let nextSongStarted = false;
+    const launchNextSongSmoothly = () => {
+      if (nextSongStarted || !upcomingTrack || this.sessionToken !== token || !this.listenerPowerOn) return;
+      nextSongStarted = true;
+      // Promote standby deck (already pre-loaded!) to active deck
+      this.activeDeckId = this.activeDeckId === 'A' ? 'B' : 'A';
+      void upcomingUrlPromise.then((url) => {
+        if (this.sessionToken !== token || !this.listenerPowerOn) return;
+        void this.playTrackOnActiveDeck(upcomingTrack, token, true, url || undefined);
+      });
+    };
 
     if (spot?.audioUrl) {
       if (this.config.ttsEnabled) {
@@ -1604,44 +2327,96 @@ class ChancellorBroadcastEngine {
         isMuted: this.isMuted,
         speed: this.config.chancellorVoiceSpeed,
         allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+        nearEndLeadSec: includeWeather || entertainmentItem ? 0 : 1.2,
+        onNearEnd: includeWeather || entertainmentItem ? undefined : launchNextSongSmoothly,
       });
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
       if (this.config.ttsEnabled && (includeWeather || entertainmentItem)) {
-        await this.speakChancellorSegment(token, {
-          segmentType: 'commercial-break',
-          stationId: this.activeStationId,
-          weather: includeWeather ? this.weatherReport : null,
-          entertainment: entertainmentItem,
-          upcomingTrack: upcomingTrack
-            ? {
+        await this.speakChancellorSegment(
+          token,
+          {
+            segmentType: 'commercial-break',
+            stationId: this.activeStationId,
+            weather: includeWeather ? this.weatherReport : null,
+            entertainment: entertainmentItem,
+            upcomingTrack: upcomingTrack
+              ? {
                 title: upcomingTrack.title,
                 artistName: upcomingTrack.artistName,
                 albumTitle: upcomingTrack.albumTitle,
                 genre: upcomingTrack.subgenre,
               }
-            : undefined,
+              : undefined,
+          },
+          {
+            nearEndLeadSec: 1.2,
+            onNearEnd: launchNextSongSmoothly,
+          }
+        );
+      }
+    } else if (prepared && (prepared.predecodedBlobUrl || prepared.audioUrl)) {
+      // INSTANT 0ms PRE-DECODED COMMERCIAL PLAYBACK (ZERO FETCH DELAY, ZERO SILENCE!)
+      const nowIso = new Date().toISOString();
+      this.ttsMetrics = {
+        ...this.ttsMetrics,
+        announcementsGenerated: this.ttsMetrics.announcementsGenerated + 1,
+        lastGeneratedText: prepared.script.slice(0, 220),
+        lastGeneratedAt: nowIso,
+        lastModelUsed: prepared.modelUsed,
+        lastError: prepared.ttsError,
+        serviceStatus: 'ready',
+        djStatus: 'speaking',
+      };
+      this.emit();
+
+      const playback = await playChancellorAudioOrFallback({
+        audioUrl: prepared.predecodedBlobUrl || prepared.audioUrl,
+        script: prepared.script,
+        volume: this.volume,
+        isMuted: this.isMuted,
+        speed: this.config.chancellorVoiceSpeed,
+        allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+        nearEndLeadSec: 1.2,
+        onNearEnd: launchNextSongSmoothly,
+      });
+
+      if (this.sessionToken === token && playback.played) {
+        this.ttsMetrics = {
+          ...this.ttsMetrics,
+          announcementsPlayed: this.ttsMetrics.announcementsPlayed + 1,
+          lastSuccessAt: new Date().toISOString(),
+          serviceStatus: playback.mode === 'openai-tts' ? 'ready' : 'fallback',
+        };
+        this.postHealthTelemetry({
+          kind: 'tts-metric',
+          stationId: this.activeStationId,
+          ttsMetrics: this.ttsMetrics,
         });
       }
     } else if (this.config.ttsEnabled) {
-      await this.speakChancellorSegment(token, {
-        segmentType: 'commercial-break',
-        stationId: this.activeStationId,
-        commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
-        weather: includeWeather ? this.weatherReport : null,
-        entertainment: entertainmentItem,
-        upcomingTrack: upcomingTrack
-          ? {
+      await this.speakChancellorSegment(
+        token,
+        {
+          segmentType: 'commercial-break',
+          stationId: this.activeStationId,
+          commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
+          weather: includeWeather ? this.weatherReport : null,
+          entertainment: entertainmentItem,
+          upcomingTrack: upcomingTrack
+            ? {
               title: upcomingTrack.title,
               artistName: upcomingTrack.artistName,
               albumTitle: upcomingTrack.albumTitle,
               genre: upcomingTrack.subgenre,
             }
-          : undefined,
-      });
-    } else {
-      // TTS disabled by admin — brief clean station break display before resuming music
-      await new Promise<void>((resolve) => setTimeout(resolve, 1_400));
+            : undefined,
+        },
+        {
+          nearEndLeadSec: 1.2,
+          onNearEnd: launchNextSongSmoothly,
+        }
+      );
     }
 
     if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
@@ -1649,10 +2424,17 @@ class ChancellorBroadcastEngine {
     this.chancellorSpeaking = false;
     this.activeCommercialTitle = null;
 
-    if (upcomingTrack) {
-      await this.playTrackOnActiveDeck(upcomingTrack, token, true);
+    if (!nextSongStarted) {
+      if (upcomingTrack) {
+        const nextUrl = await upcomingUrlPromise;
+        this.activeDeckId = this.activeDeckId === 'A' ? 'B' : 'A';
+        await this.playTrackOnActiveDeck(upcomingTrack, token, true, nextUrl || undefined);
+      } else {
+        this.turnOff();
+      }
     } else {
-      this.turnOff();
+      this.syncTtsConfigMetrics();
+      this.emit();
     }
   }
 
@@ -1680,7 +2462,8 @@ class ChancellorBroadcastEngine {
 
   private async speakChancellorSegment(
     token: number,
-    payload: Record<string, any>
+    payload: Record<string, any>,
+    options?: { nearEndLeadSec?: number; onNearEnd?: () => void }
   ): Promise<void> {
     if (
       typeof window === 'undefined' ||
@@ -1717,7 +2500,6 @@ class ChancellorBroadcastEngine {
         this.chancellorScript = body.script;
       }
 
-      // Count real live broadcast announcements generated (never inflated by admin previews)
       this.ttsMetrics = {
         ...this.ttsMetrics,
         announcementsGenerated: this.ttsMetrics.announcementsGenerated + 1,
@@ -1741,6 +2523,8 @@ class ChancellorBroadcastEngine {
         isMuted: this.isMuted,
         speed: this.config.chancellorVoiceSpeed,
         allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+        nearEndLeadSec: options?.nearEndLeadSec,
+        onNearEnd: options?.onNearEnd,
       });
 
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
@@ -1759,8 +2543,7 @@ class ChancellorBroadcastEngine {
           lastError: body?.ttsError || playback.error || 'OpenAI Studio Voice unavailable',
           serviceStatus: body?.openaiConfigured === false ? 'error' : 'fallback',
         };
-        // Brief readable display pause without robotic voice, then smoothly continue music
-        await new Promise<void>((resolve) => setTimeout(resolve, 1_800));
+        // ZERO quiet delay — immediately hand right off to music if TTS is unavailable!
       }
 
       this.postHealthTelemetry({
@@ -1775,7 +2558,6 @@ class ChancellorBroadcastEngine {
         lastError: err?.message || 'TTS request failed',
         serviceStatus: 'error',
       };
-      // Never block or halt music playback when TTS errors!
       if (
         this.sessionToken === token &&
         this.listenerPowerOn &&
@@ -1810,6 +2592,7 @@ class ChancellorBroadcastEngine {
         d.audio.pause();
         if (releaseSources) {
           d.audio.removeAttribute('src');
+          d.loadedUrl = '';
           try {
             d.audio.load();
           } catch { }
@@ -1843,7 +2626,7 @@ class ChancellorBroadcastEngine {
         }
       });
       navigator.mediaSession.setActionHandler('pause', () => {
-        if (this.phase === 'playing') this.togglePause();
+        if (this.phase === 'playing' || this.phase === 'crossfading') this.togglePause();
       });
       navigator.mediaSession.setActionHandler('nexttrack', () => {
         void this.skipTrack();
@@ -1854,6 +2637,10 @@ class ChancellorBroadcastEngine {
   }
 
   private readSpectrum(): number[] {
+    // Save mobile battery/CPU when screen is off or hidden
+    if (typeof document !== 'undefined' && document.hidden) {
+      return ZERO_SPECTRUM;
+    }
     if (
       !this.webAudioActive ||
       !this.analyser ||
@@ -1861,10 +2648,21 @@ class ChancellorBroadcastEngine {
       (this.phase !== 'playing' && this.phase !== 'crossfading')
     ) {
       if (this.chancellorSpeaking) {
-        const t = Date.now() / 160;
+        const t = Date.now() / 150;
         return Array.from({ length: 24 }, (_, i) =>
-          Math.max(0.12, Math.min(0.88, 0.35 + Math.sin(t + i * 0.55) * 0.28 + Math.cos(t * 1.4 - i * 0.3) * 0.18))
+          Math.max(0.14, Math.min(0.9, 0.38 + Math.sin(t + i * 0.55) * 0.28 + Math.cos(t * 1.4 - i * 0.3) * 0.18))
         );
+      }
+      if (this.nativeMobileAudioMode && (this.phase === 'playing' || this.phase === 'crossfading')) {
+        // Smooth live musical motion on iOS/Android native audio mode (zero AudioContext hijacking!)
+        const t = Date.now() / 190;
+        return Array.from({ length: 24 }, (_, i) => {
+          const bassLift = i < 6 ? 0.18 : i < 14 ? 0.1 : 0.04;
+          return Math.max(
+            0.14,
+            Math.min(0.92, 0.26 + bassLift + Math.sin(t * 1.1 + i * 0.48) * 0.24 + Math.cos(t * 1.8 - i * 0.35) * 0.16)
+          );
+        });
       }
       return ZERO_SPECTRUM;
     }
