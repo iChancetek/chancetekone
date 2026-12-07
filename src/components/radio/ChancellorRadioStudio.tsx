@@ -75,7 +75,7 @@ function formatTime(sec: number): string {
 }
 
 const DEFAULT_RNB_COVER = '/images/genres/rnb-neo-soul.jpg';
-const STATION_STANDBY_COVER = '/images/radio/chancellor_radio_station_art.jpg?v=3';
+const STATION_STANDBY_COVER = '/images/radio/chancellor_radio_station_art.jpg?v=4';
 
 const SafeRadioThumb: React.FC<{ src?: string; alt: string; className?: string }> = ({
   src,
