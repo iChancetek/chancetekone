@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { getOpenAIClient, AI_CONFIG } from '@/lib/openai/config';
-import { getServerAiRadioConfig } from '@/lib/server/aiRadioStore';
+import type OpenAI from 'openai';
+import { AI_CONFIG, createOpenAIClientWithKey } from '@/lib/openai/config';
+import {
+  getResolvedOpenAiApiKey,
+  getServerAiRadioConfig,
+} from '@/lib/server/aiRadioStore';
 import {
   ChancellorVoiceId,
   getRadioStationDefinition,
@@ -14,6 +18,7 @@ import { formatLiveWelcomeScript } from '@/lib/radio/chancellorCatalogIntelligen
 import {
   emitWyresTraceAsync,
   generateWyresId,
+  tracedOpenAIChatCompletion,
   tracedOpenAITts,
 } from '@/lib/telemetry/wyres';
 
@@ -23,15 +28,14 @@ export const dynamic = 'force-dynamic';
 const NO_STORE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 
 /**
- * Chancellor's Signature Vocal Identity Directions (for gpt-4o-mini-tts)
- * Cool, calm, confident Black male urban radio DJ — deep, warm, silky-smooth vocal delivery.
+ * Chancellor's Signature Studio Vocal Direction (for OpenAI gpt-4o-mini-tts)
+ * Calm, silky-smooth, deep Black male urban FM radio DJ — authentic Quiet Storm / Neo Soul presence.
  */
 const CHANCELLOR_VOICE_INSTRUCTIONS = [
-  'Speak as Chancellor, a charismatic, cool, calm, and confident Black male urban radio DJ hosting ChanceTEK One AI Internet Radio (Neo Soul and R&B).',
-  'Deliver with a deep, warm, silky-smooth baritone resonance, articulate pronunciation, and relaxed conversational pacing.',
-  'Maintain premium commercial voiceover polish and sophisticated late-night Neo Soul FM radio presence.',
-  'Pronounce artist names, song titles, and station branding clearly with smooth transitions between sentences.',
-  'Never sound robotic, rushed, overly excited, or overly theatrical. Keep phrasing smooth, effortless, and authentic.',
+  'Speak as Chancellor, a calm, smooth, soulful Black male late-night urban FM radio DJ hosting ChanceTEK One AI Internet Radio (Neo Soul and R&B).',
+  'Voice quality: deep, warm, velvety baritone with rich chest resonance, relaxed breath control, and effortless, silky-smooth conversational flow — like a classic Quiet Storm and Neo Soul FM radio legend.',
+  'Pacing and phrasing: unhurried, confident, intimate, and completely human. Take gentle, natural breaths at commas and periods. Pronounce artist names, song titles, and ChanceTEK One station branding smoothly and clearly.',
+  'Style: premium contemporary urban commercial voiceover polish. Never sound robotic, metallic, stiff, rushed, overly excited, or like a shouty radio announcer. Keep every commercial, station ID, and announcement warm, smooth, soulful, and natural.',
 ].join(' ');
 
 const STATION_ID_LINES = [
@@ -41,12 +45,12 @@ const STATION_ID_LINES = [
   'Stay tuned. More soulful sounds are on the way.',
 ];
 
-// In-memory TTS audio cache (saves latency & API cost for recurring station IDs and approved welcomes)
-const ttsAudioCache = new Map<string, { audioUrl: string; createdAt: number }>();
-const MAX_AUDIO_CACHE_ITEMS = 60;
+// In-memory TTS audio cache (instant zero-latency replay for recurring commercials & station IDs)
+const ttsAudioCache = new Map<string, { audioUrl: string; modelUsed: string; createdAt: number }>();
+const MAX_AUDIO_CACHE_ITEMS = 90;
 
-// Soft hourly protection ceiling (generous enough for continuous radio breaks + intros)
-const MAX_CHANCELLOR_TTS_PER_HOUR = 80;
+// Generous hourly ceiling for continuous 24/7 radio commercials + intros + admin auditions
+const MAX_CHANCELLOR_TTS_PER_HOUR = 180;
 const rateState = { count: 0, windowStart: Date.now() };
 let songIntroCounter = 0;
 let stationIdCounter = 0;
@@ -207,7 +211,96 @@ function buildChancellorScript(params: {
   return OFFICIAL_RADIO_IDENTITY.primaryBranding;
 }
 
+/**
+ * Uses OpenAI `gpt-6.1-terra` (with automatic `gpt-5.4-mini` fallback) to give dynamic live DJ
+ * song introductions natural, unhurried, human spoken rhythm while keeping approved verbatim
+ * commercials & admin welcome scripts untouched.
+ */
+async function craftDynamicIntroWithTerra(params: {
+  openai: OpenAI;
+  baseScript: string;
+  segmentType: ChancellorSegmentType;
+  stationName: string;
+  upcomingTrack?: { title: string; artistName: string; albumTitle?: string; genre?: string };
+  previousTrack?: { title: string; artistName: string };
+  traceId: string;
+  parentRunId: string;
+}): Promise<{ script: string; llmModelUsed: string | null }> {
+  // Only rewrite dynamic song-intros; approved commercials, welcomes & weather stay strictly verbatim!
+  if (params.segmentType !== 'song-intro' || !params.upcomingTrack) {
+    return { script: params.baseScript, llmModelUsed: null };
+  }
+
+  const candidateModels = Array.from(
+    new Set([AI_CONFIG.defaultModel || 'gpt-6.1-terra', AI_CONFIG.fallbackModel || 'gpt-5.4-mini'])
+  );
+
+  for (const model of candidateModels) {
+    try {
+      const isReasoning =
+        model.toLowerCase().startsWith('gpt-5') || model.toLowerCase().startsWith('gpt-6');
+      const completionParams: any = {
+        model,
+        max_completion_tokens: 90,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You write ultra-smooth, calm, authentic late-night Black male urban FM radio DJ lines for Chancellor on ChanceTEK One AI Internet Radio (Neo Soul / R&B). Write 1 to 2 relaxed spoken sentences (under 36 words) with natural conversational phrasing and zero cheesy radio clichés. Always include the exact upcoming song title and artist name provided. Return ONLY the spoken line with no quotes or stage directions.',
+          },
+          {
+            role: 'user',
+            content: [
+              `Station: ${params.stationName}`,
+              params.previousTrack
+                ? `Previous song: "${params.previousTrack.title}" by ${params.previousTrack.artistName}`
+                : null,
+              `Upcoming song: "${params.upcomingTrack.title}" by ${params.upcomingTrack.artistName}`,
+              `Reference tone: ${params.baseScript}`,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          },
+        ],
+      };
+      if (isReasoning) {
+        completionParams.reasoning_effort = 'none';
+      }
+
+      const completion = await tracedOpenAIChatCompletion(params.openai, completionParams, {
+        name: 'ai-radio:chancellor:terra-script',
+        feature: 'chancetek-ai-internet-radio',
+        category: 'radio_ai',
+        traceId: params.traceId,
+        parentRunId: params.parentRunId,
+        tags: ['ai-radio', 'chancellor', model],
+      });
+
+      const line = completion?.choices?.[0]?.message?.content?.trim().replace(/^["']|["']$/g, '');
+      if (
+        line &&
+        line.length >= 20 &&
+        line.length <= 320 &&
+        line.toLowerCase().includes(params.upcomingTrack.artistName.toLowerCase())
+      ) {
+        return { script: line, llmModelUsed: model };
+      }
+    } catch (err: any) {
+      console.warn(`[Chancellor Terra Script] ${model} fallback:`, err?.message || err);
+    }
+  }
+
+  return { script: params.baseScript, llmModelUsed: null };
+}
+
+function mapToHdFallbackVoice(voice: ChancellorVoiceId): 'onyx' | 'echo' {
+  if (voice === 'echo') return 'echo';
+  return 'onyx';
+}
+
 async function synthesizeChancellorVoice(
+  openai: OpenAI | null,
+  apiKeySource: 'env' | 'admin-vault' | 'none',
   script: string,
   voice: ChancellorVoiceId,
   speed: number,
@@ -215,29 +308,29 @@ async function synthesizeChancellorVoice(
   parentRunId: string,
   regenerate = false
 ): Promise<{ audioUrl: string | null; modelUsed: string; fromCache?: boolean; ttsError?: string }> {
-  const cleanInput = script.trim().slice(0, 740);
+  const cleanInput = script.trim().slice(0, 900);
   if (!cleanInput) return { audioUrl: null, modelUsed: 'none' };
 
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`${voice}|${speed}|${cleanInput}`)
+    .update(`v2|${voice}|${speed}|${cleanInput}`)
     .digest('hex');
 
   if (!regenerate) {
     const cached = ttsAudioCache.get(cacheKey);
     if (cached) {
-      return { audioUrl: cached.audioUrl, modelUsed: 'cache', fromCache: true };
+      return { audioUrl: cached.audioUrl, modelUsed: `${cached.modelUsed} (cached)`, fromCache: true };
     }
   } else {
     ttsAudioCache.delete(cacheKey);
   }
 
-  const sanitizedKey = (process.env.OPENAI_API_KEY || '').replace(/^["']|["']$/g, '').trim();
-  if (!sanitizedKey || sanitizedKey === 'dummy-key-for-build') {
+  if (!openai || apiKeySource === 'none') {
     return {
       audioUrl: null,
       modelUsed: 'unconfigured',
-      ttsError: 'OPENAI_API_KEY is not set in runtime environment — using browser voice fallback.',
+      ttsError:
+        'OpenAI API key is not configured on the server yet. Add your OpenAI API key in Admin → AI Radio → OpenAI Studio Voice Connection (or Firebase App Hosting OPENAI_API_KEY) to enable Chancellor’s smooth human studio voice.',
     };
   }
 
@@ -245,36 +338,38 @@ async function synthesizeChancellorVoice(
     return {
       audioUrl: null,
       modelUsed: 'rate-limited',
-      ttsError: 'Hourly TTS limit reached — using browser voice fallback.',
+      ttsError: 'Hourly OpenAI TTS limit reached — try again shortly.',
     };
   }
 
-  const openai = getOpenAIClient();
+  const hdVoice = mapToHdFallbackVoice(voice);
 
-  // Attempt 1: gpt-4o-mini-tts with full vocal-direction instructions for Chancellor's signature delivery
+  // Attempt 1: OpenAI gpt-4o-mini-tts with full Calm Smooth Black Male FM DJ vocal instructions
+  // Attempt 2: OpenAI tts-1-hd (studio high-definition onyx/echo)
+  // Attempt 3: OpenAI tts-1 (onyx)
   const attempts: Array<{
     model: string;
     voice: string;
     instructions?: string;
     speed?: number;
   }> = [
-      {
-        model: 'gpt-4o-mini-tts',
-        voice,
-        instructions: CHANCELLOR_VOICE_INSTRUCTIONS,
-        speed,
-      },
-      {
-        model: 'tts-1-hd',
-        voice: voice === 'ash' ? 'onyx' : voice,
-        speed,
-      },
-      {
-        model: AI_CONFIG.ttsModel || 'tts-1',
-        voice: 'onyx',
-        speed,
-      },
-    ];
+    {
+      model: 'gpt-4o-mini-tts',
+      voice,
+      instructions: CHANCELLOR_VOICE_INSTRUCTIONS,
+      speed,
+    },
+    {
+      model: 'tts-1-hd',
+      voice: hdVoice,
+      speed,
+    },
+    {
+      model: AI_CONFIG.ttsLegacyModel || 'tts-1',
+      voice: 'onyx',
+      speed,
+    },
+  ];
 
   let lastError = '';
   for (const attempt of attempts) {
@@ -293,8 +388,8 @@ async function synthesizeChancellorVoice(
           feature: 'chancetek-ai-internet-radio',
           traceId,
           parentRunId,
-          tags: ['ai-radio', 'chancellor', attempt.model],
-          metadata: { voice: attempt.voice, speed: attempt.speed },
+          tags: ['ai-radio', 'chancellor', attempt.model, attempt.voice],
+          metadata: { voice: attempt.voice, speed: attempt.speed, apiKeySource },
         }
       );
 
@@ -303,21 +398,22 @@ async function synthesizeChancellorVoice(
         const oldestKey = ttsAudioCache.keys().next().value;
         if (oldestKey) ttsAudioCache.delete(oldestKey);
       }
-      ttsAudioCache.set(cacheKey, { audioUrl, createdAt: Date.now() });
+      ttsAudioCache.set(cacheKey, { audioUrl, modelUsed: attempt.model, createdAt: Date.now() });
       return { audioUrl, modelUsed: attempt.model, fromCache: false };
     } catch (err: any) {
       lastError = err?.message || String(err);
-      console.warn(`[Chancellor TTS] Model ${attempt.model} fallback:`, lastError);
+      console.warn(`[Chancellor TTS] Model ${attempt.model} (${attempt.voice}) fallback:`, lastError);
     }
   }
 
-  return { audioUrl: null, modelUsed: 'fallback-text', ttsError: lastError || 'TTS synthesis unavailable.' };
+  return { audioUrl: null, modelUsed: 'fallback-text', ttsError: lastError || 'OpenAI TTS synthesis unavailable.' };
 }
 
 /**
  * POST /api/ai-radio/chancellor
- * Synthesizes Chancellor's signature broadcast segments (Welcome, Song Intro, Station ID,
- * Commercial Break with optional verified Weather & Entertainment updates, Recovery, or Admin Preview).
+ * Synthesizes Chancellor's signature calm, smooth Black male DJ studio voice across all
+ * commercials, station welcomes, song intros, station IDs, weather/news & recovery segments
+ * powered by OpenAI gpt-6.1-terra + gpt-4o-mini-tts / tts-1-hd.
  */
 export async function POST(request: NextRequest) {
   const runId = generateWyresId('wyr_chancellor');
@@ -330,11 +426,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Invalid JSON body.' }, { status: 400, headers: NO_STORE });
     }
 
-    const cfg = await getServerAiRadioConfig();
+    const [cfg, resolvedKey] = await Promise.all([
+      getServerAiRadioConfig(),
+      getResolvedOpenAiApiKey(),
+    ]);
+
     const segmentType: ChancellorSegmentType = body.segmentType || 'station-welcome';
     const isAdminPreview = segmentType === 'preview-voice' || Boolean(body.isPreview);
 
-    // Respect global administrator station offline control for live broadcasts
     if (!isAdminPreview && !cfg.stationEnabled) {
       return NextResponse.json(
         {
@@ -344,12 +443,13 @@ export async function POST(request: NextRequest) {
           audioUrl: null,
           modelUsed: 'station-offline',
           ttsEnabled: cfg.ttsEnabled,
+          openaiConfigured: Boolean(resolvedKey.apiKey),
         },
         { headers: NO_STORE }
       );
     }
 
-    const script = buildChancellorScript({
+    const baseScript = buildChancellorScript({
       segmentType,
       welcomeTemplate: cfg.welcomeScript,
       stationId: body.stationId,
@@ -362,29 +462,29 @@ export async function POST(request: NextRequest) {
       entertainment: body.entertainment || null,
     });
 
-    const validVoices: ChancellorVoiceId[] = ['onyx', 'ash', 'echo'];
+    const validVoices: ChancellorVoiceId[] = ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'];
     const voice: ChancellorVoiceId =
       isAdminPreview && validVoices.includes(body.voiceOverride)
         ? body.voiceOverride
-        : cfg.chancellorVoice || 'onyx';
+        : cfg.chancellorVoice || 'cedar';
 
     const speedOverrideNum = Number(body.speedOverride);
     const speed =
       isAdminPreview && Number.isFinite(speedOverrideNum)
         ? Math.max(0.82, Math.min(1.12, speedOverrideNum))
-        : cfg.chancellorVoiceSpeed || 0.94;
+        : cfg.chancellorVoiceSpeed || 0.92;
 
-    // Respect TTS Enabled / Disabled control for live broadcasts (admin previews still work)
     if (!isAdminPreview && !cfg.ttsEnabled) {
       return NextResponse.json(
         {
           ok: true,
-          script,
+          script: baseScript,
           audioUrl: null,
           voice,
           speed,
           modelUsed: 'tts-disabled',
           ttsEnabled: false,
+          openaiConfigured: Boolean(resolvedKey.apiKey),
           host: OFFICIAL_RADIO_IDENTITY.hostName,
           station: OFFICIAL_RADIO_IDENTITY.stationName,
         },
@@ -392,8 +492,31 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const openai = resolvedKey.apiKey ? createOpenAIClientWithKey(resolvedKey.apiKey) : null;
+    const stationDef = getRadioStationDefinition(body.stationId || 'all-eras');
+
+    // Use GPT-6.1-terra to polish dynamic DJ intros into smooth, natural human radio speech
+    let finalScript = baseScript;
+    let llmModelUsed: string | null = null;
+    if (openai && segmentType === 'song-intro' && !body.script) {
+      const crafted = await craftDynamicIntroWithTerra({
+        openai,
+        baseScript,
+        segmentType,
+        stationName: stationDef.name,
+        upcomingTrack: body.upcomingTrack,
+        previousTrack: body.previousTrack,
+        traceId: runId,
+        parentRunId: runId,
+      });
+      finalScript = crafted.script;
+      llmModelUsed = crafted.llmModelUsed;
+    }
+
     const { audioUrl, modelUsed, fromCache, ttsError } = await synthesizeChancellorVoice(
-      script,
+      openai,
+      resolvedKey.source,
+      finalScript,
       voice,
       speed,
       runId,
@@ -406,28 +529,44 @@ export async function POST(request: NextRequest) {
       traceId: runId,
       name: `ai-radio:chancellor:${segmentType}`,
       runType: 'agent',
-      provider: 'chancetek-ai-radio',
+      provider: 'openai',
       model: modelUsed,
       category: 'radio_ai',
       feature: 'chancetek-ai-internet-radio',
       startTime,
       endTime: new Date().toISOString(),
       latencyMs: Date.now() - startedMs,
-      input: { segmentType, voice, speed, isAdminPreview, stationId: body.stationId || 'all-eras' },
-      output: { script, hasAudio: Boolean(audioUrl), modelUsed, fromCache: Boolean(fromCache), ttsError: ttsError || null },
-      tags: ['ai-radio', 'chancellor', segmentType],
+      input: {
+        segmentType,
+        voice,
+        speed,
+        isAdminPreview,
+        stationId: body.stationId || 'all-eras',
+        llmModel: llmModelUsed || AI_CONFIG.defaultModel,
+      },
+      output: {
+        script: finalScript,
+        hasAudio: Boolean(audioUrl),
+        modelUsed,
+        llmModelUsed,
+        fromCache: Boolean(fromCache),
+        ttsError: ttsError || null,
+      },
+      tags: ['ai-radio', 'chancellor', segmentType, voice],
     });
 
     return NextResponse.json(
       {
         ok: true,
-        script,
+        script: finalScript,
         audioUrl,
         voice,
         speed,
         modelUsed,
+        llmModelUsed: llmModelUsed || AI_CONFIG.defaultModel,
         fromCache: Boolean(fromCache),
         ttsEnabled: cfg.ttsEnabled,
+        openaiConfigured: Boolean(resolvedKey.apiKey),
         ...(ttsError ? { ttsError } : {}),
         host: OFFICIAL_RADIO_IDENTITY.hostName,
         station: OFFICIAL_RADIO_IDENTITY.stationName,

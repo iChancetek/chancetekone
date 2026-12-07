@@ -29,6 +29,8 @@ import {
   Ban,
   Undo2,
   FileText,
+  KeyRound,
+  Mic,
 } from 'lucide-react';
 import {
   AiRadioConfig,
@@ -37,6 +39,7 @@ import {
   DEFAULT_AI_RADIO_CONFIG,
   DjIntroFrequency,
   OFFICIAL_RADIO_IDENTITY,
+  OpenAiVoiceStatus,
   RADIO_STATIONS,
   RadioCommercialSpot,
   RadioHealthStoreData,
@@ -73,6 +76,13 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
   const engine = useMemo(() => getChancellorBroadcastEngine(), []);
 
   const [config, setConfig] = useState<AiRadioConfig>(DEFAULT_AI_RADIO_CONFIG);
+  const [openaiStatus, setOpenaiStatus] = useState<OpenAiVoiceStatus | null>(null);
+  const [openaiKeyInput, setOpenaiKeyInput] = useState('');
+  const [savingOpenaiKey, setSavingOpenaiKey] = useState(false);
+  const [recordingWhisperTarget, setRecordingWhisperTarget] = useState<'welcome' | 'commercial' | null>(null);
+  const [transcribingWhisper, setTranscribingWhisper] = useState(false);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
   const [snap, setSnap] = useState<ChancellorBroadcastSnapshot>(() => engine.getSnapshot());
   const [health, setHealth] = useState<RadioHealthStoreData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -142,6 +152,9 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
           if (body?.ok && body.config) {
             setConfig(body.config);
             setWelcomeDraft(body.config.welcomeScript || OFFICIAL_RADIO_IDENTITY.initialWelcomeScript);
+          }
+          if (body?.openaiStatus) {
+            setOpenaiStatus(body.openaiStatus);
           }
         })
         .catch(() => { }),
@@ -215,6 +228,9 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
         flash(body?.error || 'Could not save broadcast settings.');
         return;
       }
+      if (body?.openaiStatus) {
+        setOpenaiStatus(body.openaiStatus);
+      }
       setConfig(body.config);
       engine.applyConfig(body.config);
       if (audit) {
@@ -225,6 +241,110 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
       flash('Network error saving broadcast settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveOpenAiKeyAndTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = openaiKeyInput.trim();
+    if (!trimmed) return;
+    stopChancellorVoice();
+    unlockChancellorAudioInGesture();
+    setSavingOpenaiKey(true);
+    try {
+      const headers = await buildAdminHeaders();
+      const res = await fetch('/api/ai-radio/config', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          openaiApiKey: trimmed,
+          config: { ...config, allowBrowserVoiceFallback: false },
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) {
+        flash(body?.error || 'Could not save OpenAI API key.');
+        return;
+      }
+      setOpenaiKeyInput('');
+      if (body.config) {
+        setConfig(body.config);
+        engine.applyConfig(body.config);
+      }
+      if (body.openaiStatus) {
+        setOpenaiStatus(body.openaiStatus);
+      }
+      flash('OpenAI Studio Voice key connected! Testing Chancellor smooth Black male DJ voice...');
+      const sampleSpot = config.commercials[0];
+      if (sampleSpot) {
+        await handleAuditionSpot(sampleSpot);
+      }
+    } catch {
+      flash('Network error saving OpenAI API key.');
+    } finally {
+      setSavingOpenaiKey(false);
+    }
+  };
+
+  const handleToggleWhisperDictation = async (target: 'welcome' | 'commercial') => {
+    if (recordingWhisperTarget === target && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecordingWhisperTarget(null);
+      return;
+    }
+
+    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      flash('Microphone access is not available in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 100) return;
+
+        setTranscribingWhisper(true);
+        try {
+          const formData = new FormData();
+          formData.append('file', blob, 'dictation.webm');
+          formData.append('language', 'en');
+          const res = await fetch('/api/ai/voice/transcribe', {
+            method: 'POST',
+            body: formData,
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.text) {
+            if (target === 'welcome') {
+              setWelcomeDraft(data.text.trim());
+            } else {
+              setNewSpotScript(data.text.trim());
+            }
+            flash('OpenAI Whisper transcribed your script! Click Generate/Audition to hear Chancellor deliver it.');
+          } else {
+            flash(data?.error || 'OpenAI Whisper transcription failed (check OpenAI API key).');
+          }
+        } catch {
+          flash('Network error calling OpenAI Whisper transcription.');
+        } finally {
+          setTranscribingWhisper(false);
+        }
+      };
+
+      recorder.start();
+      setRecordingWhisperTarget(target);
+      flash('Listening via microphone... Click Stop Dictation to transcribe with OpenAI Whisper.');
+    } catch {
+      flash('Could not access microphone for Whisper dictation.');
     }
   };
 
@@ -311,17 +431,14 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
         script: asset.script,
         volume: 0.95,
         speed: asset.speed,
+        allowBrowserFallback: Boolean(config.allowBrowserVoiceFallback),
       });
       if (playback.mode === 'openai-tts') {
-        flash(`Played Chancellor HD Voice preview (${asset.voice} · ${asset.modelUsed}).`);
+        flash(`Played Chancellor OpenAI Studio Voice (${asset.voice} · ${asset.modelUsed}).`);
       } else if (playback.mode === 'browser-voice') {
-        flash(
-          asset.ttsError
-            ? 'Played Chancellor preview via deep male browser voice (OpenAI TTS key not active on server).'
-            : 'Played Chancellor preview via deep male browser voice.'
-        );
-      } else if (playback.error) {
-        flash(`Preview playback error: ${playback.error}`);
+        flash('Played via temporary browser voice fallback (connect OpenAI API key above for smooth studio voice).');
+      } else {
+        flash(asset.ttsError || playback.error || 'Connect your OpenAI API key above to hear Chancellor’s smooth Black male studio voice.');
       }
     } finally {
       setPlayingWelcomePreview(false);
@@ -424,6 +541,7 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
           script: spot.script,
           volume: 0.95,
           speed: config.chancellorVoiceSpeed,
+          allowBrowserFallback: Boolean(config.allowBrowserVoiceFallback),
         });
         if (playback.mode === 'recorded-audio') {
           flash(`Played pre-recorded commercial "${spot.title}".`);
@@ -453,9 +571,15 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
 
       const scriptToSpeak = body?.script || spot.script;
       if (body?.audioUrl) {
-        flash(`Auditioning Chancellor HD Voice (${body.voice || 'onyx'} · ${body.modelUsed || 'tts'})...`);
+        flash(`Auditioning Chancellor OpenAI Studio Voice (${body.voice || config.chancellorVoice} · ${body.modelUsed || 'gpt-4o-mini-tts'})...`);
+      } else if (!config.allowBrowserVoiceFallback) {
+        flash(
+          body?.ttsError ||
+            'Connect your OpenAI API key in the OpenAI Studio Voice card above to hear Chancellor’s smooth Black male voice (robotic browser fallback is disabled).'
+        );
+        return;
       } else {
-        flash('Auditioning commercial via Chancellor deep male voice fallback...');
+        flash('Auditioning commercial via temporary browser voice fallback...');
       }
 
       const playback = await playChancellorAudioOrFallback({
@@ -463,33 +587,35 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
         script: scriptToSpeak,
         volume: 0.95,
         speed: config.chancellorVoiceSpeed,
+        allowBrowserFallback: Boolean(config.allowBrowserVoiceFallback),
       });
 
       if (playback.mode === 'openai-tts') {
-        flash(`Played Chancellor HD Voice (${body?.voice || 'onyx'} · ${body?.modelUsed || 'tts'}).`);
+        flash(`Played Chancellor OpenAI Studio Voice (${body?.voice || config.chancellorVoice} · ${body?.modelUsed || 'gpt-4o-mini-tts'}).`);
       } else if (playback.mode === 'browser-voice') {
-        flash(
-          body?.ttsError
-            ? 'Played via deep male browser voice (OpenAI TTS key not active on server).'
-            : 'Played via deep male browser voice fallback.'
-        );
+        flash('Played via temporary browser voice fallback (connect OpenAI API key above for smooth studio voice).');
       } else if (playback.error) {
-        flash(`Could not play audition audio: ${playback.error}`);
+        flash(body?.ttsError || `Could not play audition audio: ${playback.error}`);
       }
     } catch {
       setAuditioningId(null);
       setPlayingSpotId(spot.id);
-      const playback = await playChancellorAudioOrFallback({
-        audioUrl: null,
-        script: spot.script,
-        volume: 0.95,
-        speed: config.chancellorVoiceSpeed,
-      });
-      flash(
-        playback.played
-          ? 'Played commercial via local deep male voice fallback.'
-          : 'Could not audition voice on this browser.'
-      );
+      if (config.allowBrowserVoiceFallback) {
+        const playback = await playChancellorAudioOrFallback({
+          audioUrl: null,
+          script: spot.script,
+          volume: 0.95,
+          speed: config.chancellorVoiceSpeed,
+          allowBrowserFallback: true,
+        });
+        flash(
+          playback.played
+            ? 'Played commercial via temporary browser voice fallback.'
+            : 'Could not audition voice on this browser.'
+        );
+      } else {
+        flash('Could not reach OpenAI Studio Voice endpoint. Check connection and OpenAI API key.');
+      }
     } finally {
       setAuditioningId((cur) => (cur === spot.id ? null : cur));
       setPlayingSpotId((cur) => (cur === spot.id ? null : cur));
@@ -798,7 +924,94 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
             >
               Welcome Intro: {config.welcomeEnabled ? 'ON' : 'OFF'}
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                void persistConfig(
+                  { ...config, allowBrowserVoiceFallback: !config.allowBrowserVoiceFallback },
+                  !config.allowBrowserVoiceFallback
+                    ? 'Enabled temporary OS browser voice fallback.'
+                    : 'Disabled OS browser voice fallback (OpenAI Studio Voice only — zero robotic voice).'
+                )
+              }
+              className={`px-3 py-1.5 rounded-full text-[11px] font-black uppercase border cursor-pointer ${config.allowBrowserVoiceFallback
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                  : 'bg-white/5 border-white/15 text-neutral-400'
+                }`}
+              title="Keep OFF to prevent robotic OS browser voices from ever playing"
+            >
+              Browser Fallback: {config.allowBrowserVoiceFallback ? 'ON' : 'OFF (Studio Only)'}
+            </button>
           </div>
+        </div>
+
+        {/* OpenAI Studio Voice & Whisper Engine Connection (GPT-6.1-terra + gpt-4o-mini-tts + whisper-1) */}
+        <div
+          className={`p-4 rounded-2xl border space-y-3 ${
+            openaiStatus?.configured
+              ? 'bg-emerald-500/10 border-emerald-400/35'
+              : 'bg-amber-500/10 border-amber-400/45'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5 text-white">
+                <KeyRound
+                  className={`w-4 h-4 ${
+                    openaiStatus?.configured ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                />
+                <span>
+                  {openaiStatus?.configured
+                    ? 'OpenAI Studio Voice Active — Smooth Black Male DJ Ready'
+                    : 'Connect OpenAI API Key for Smooth Black Male Studio Voice (No Robot Voice)'}
+                </span>
+              </p>
+              <p className="text-[11px] text-neutral-300">
+                Engine: <strong className="text-brand-gold">{openaiStatus?.llmModel || 'gpt-6.1-terra'}</strong>{' '}
+                (DJ Script Writer) · <strong className="text-brand-gold">{openaiStatus?.ttsModel || 'gpt-4o-mini-tts'}</strong>{' '}
+                (Smooth Black Male Voice: <code className="text-white">{config.chancellorVoice}</code>) ·{' '}
+                <strong className="text-brand-gold">{openaiStatus?.whisperModel || 'whisper-1'}</strong> (Whisper Dictation)
+                {openaiStatus?.maskedKey ? ` · Key: ${openaiStatus.maskedKey} (${openaiStatus.source})` : ''}
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase shrink-0 border ${
+                openaiStatus?.configured
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+              }`}
+            >
+              {openaiStatus?.configured ? 'Studio Connected' : 'Key Required'}
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveOpenAiKeyAndTest} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              value={openaiKeyInput}
+              onChange={(e) => setOpenaiKeyInput(e.target.value)}
+              placeholder={
+                openaiStatus?.configured
+                  ? 'Replace server OpenAI API key (sk-...) — stored securely server-side only'
+                  : 'Paste OpenAI API key (sk-...) to enable real studio voice immediately — stored server-side only'
+              }
+              autoComplete="off"
+              className="flex-1 px-3.5 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-neutral-400 focus:outline-none focus:border-brand-gold"
+            />
+            <button
+              type="submit"
+              disabled={savingOpenaiKey || !openaiKeyInput.trim()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-brand-gold hover:bg-amber-300 text-black text-xs font-black uppercase tracking-wider disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              {savingOpenaiKey ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+              <span>Connect &amp; Test Studio Voice</span>
+            </button>
+          </form>
         </div>
 
         {/* Dynamic Live Dashboard Metrics (Never Hardcoded!) */}
@@ -945,6 +1158,27 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${generatingPreview ? 'animate-spin' : ''}`} />
                 <span>Regenerate Announcement</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleWhisperDictation('welcome')}
+                disabled={transcribingWhisper}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                  recordingWhisperTarget === 'welcome'
+                    ? 'bg-rose-500/30 border-rose-400 text-rose-100 animate-pulse'
+                    : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/40 text-cyan-200'
+                }`}
+                title="Dictate your welcome script using OpenAI Whisper (whisper-1)"
+              >
+                {transcribingWhisper && recordingWhisperTarget === null ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {recordingWhisperTarget === 'welcome' ? 'Stop Whisper Mic' : 'Dictate (Whisper)'}
+                </span>
               </button>
 
               <button
@@ -1162,9 +1396,12 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
                 }
                 className="w-full px-2 py-1.5 rounded-xl bg-neutral-900 border border-white/10 text-xs text-white"
               >
-                <option value="onyx">Onyx (Deep Baritone)</option>
-                <option value="ash">Ash (Warm Urban)</option>
-                <option value="echo">Echo (Smooth Male)</option>
+                <option value="cedar">Cedar (Smooth Black Male FM DJ · Recommended)</option>
+                <option value="onyx">Onyx (Deep Velvet Baritone)</option>
+                <option value="ash">Ash (Warm Soulful Urban)</option>
+                <option value="ballad">Ballad (Silky Late-Night)</option>
+                <option value="verse">Verse (Relaxed Conversational)</option>
+                <option value="echo">Echo (Calm Smooth Male)</option>
               </select>
             </label>
             <label className="space-y-1">
@@ -1547,9 +1784,23 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               value={newSpotScript}
               onChange={(e) => setNewSpotScript(e.target.value)}
               rows={2}
-              placeholder="Enter exact script for Chancellor to deliver..."
+              placeholder="Enter exact script for Chancellor to deliver (or dictate via OpenAI Whisper)..."
               className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white resize-none"
             />
+            <button
+              type="button"
+              onClick={() => void handleToggleWhisperDictation('commercial')}
+              disabled={transcribingWhisper}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5 ${
+                recordingWhisperTarget === 'commercial'
+                  ? 'bg-rose-500/30 border-rose-400 text-rose-100 animate-pulse'
+                  : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/40 text-cyan-200'
+              }`}
+              title="Speak your commercial script and transcribe via OpenAI Whisper (whisper-1)"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>{recordingWhisperTarget === 'commercial' ? 'Stop' : 'Whisper'}</span>
+            </button>
             <button
               type="submit"
               disabled={!newSpotScript.trim() || saving}

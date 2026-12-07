@@ -242,10 +242,18 @@ check('Config sanitizer safely clamps ranges and preserves station power, TTS & 
   assert.equal(sanitized.chancellorVoiceSpeed, 1.12);
   assert.equal(sanitized.stationEnabled, false);
   assert.equal(sanitized.ttsEnabled, false);
+  assert.equal(sanitized.allowBrowserVoiceFallback, false);
   assert.equal(sanitized.welcomeEnabled, false);
   assert.equal(sanitized.welcomeScript, 'Custom Chancellor welcome script.');
   assert.deepEqual(sanitized.disabledStationIds, ['70s-80s']);
   assert.equal(sanitized.stationName, OFFICIAL_RADIO_IDENTITY.stationName);
+
+  // Verify default smooth studio voice & all 6 smooth OpenAI voices sanitize cleanly
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.chancellorVoice, 'cedar');
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.allowBrowserVoiceFallback, false);
+  for (const voice of ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'] as const) {
+    assert.equal(sanitizeAiRadioConfig({ chancellorVoice: voice }).chancellorVoice, voice);
+  }
 });
 
 check('Firebase Storage audio URLs route through same-origin CORS-safe stream proxy', () => {

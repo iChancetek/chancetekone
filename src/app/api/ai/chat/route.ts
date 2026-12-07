@@ -111,7 +111,8 @@ export async function POST(req: NextRequest) {
     ];
 
     const model = AI_CONFIG.defaultModel;
-    const isGpt5 = model.toLowerCase().startsWith('gpt-5');
+    const isReasoningModel =
+      model.toLowerCase().startsWith('gpt-5') || model.toLowerCase().startsWith('gpt-6');
 
     const completionParams: any = {
       model,
@@ -121,7 +122,7 @@ export async function POST(req: NextRequest) {
       max_completion_tokens: AI_CONFIG.maxTokens,
     };
 
-    if (isGpt5) {
+    if (isReasoningModel) {
       completionParams.reasoning_effort = 'none';
     }
 
@@ -236,7 +237,7 @@ export async function POST(req: NextRequest) {
           messages: followUpMessages,
           max_completion_tokens: AI_CONFIG.maxTokens,
         };
-        if (isGpt5) {
+        if (isReasoningModel) {
           followUpParams.reasoning_effort = 'none';
         }
 

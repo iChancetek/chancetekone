@@ -136,7 +136,8 @@ ${JSON.stringify(catalogSummary, null, 2)}
 Provide the harmonic, cross-media recommendations in strict JSON format now.`;
 
     const model = AI_CONFIG.defaultModel;
-    const isGpt5 = model.toLowerCase().startsWith('gpt-5');
+    const isReasoningModel =
+      model.toLowerCase().startsWith('gpt-5') || model.toLowerCase().startsWith('gpt-6');
 
     const completionParams: any = {
       model,
@@ -148,7 +149,7 @@ Provide the harmonic, cross-media recommendations in strict JSON format now.`;
       max_completion_tokens: 1000,
     };
 
-    if (isGpt5) {
+    if (isReasoningModel) {
       completionParams.reasoning_effort = 'none';
     }
 

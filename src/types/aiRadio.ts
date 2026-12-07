@@ -82,7 +82,16 @@ export function getRadioStationDefinition(stationId?: string | null): RadioStati
   return RADIO_STATIONS.find((s) => s.id === stationId) || RADIO_STATIONS[0];
 }
 
-export type ChancellorVoiceId = 'onyx' | 'ash' | 'echo';
+export type ChancellorVoiceId = 'cedar' | 'onyx' | 'ash' | 'ballad' | 'verse' | 'echo';
+
+export interface OpenAiVoiceStatus {
+  configured: boolean;
+  source: 'env' | 'admin-vault' | 'none';
+  maskedKey: string | null;
+  llmModel: string;
+  ttsModel: string;
+  whisperModel: string;
+}
 
 export type DjIntroFrequency = 'every-song' | 'selective' | 'breaks-only';
 
@@ -133,6 +142,8 @@ export interface AiRadioConfig {
   disabledStationIds: RadioStationId[];
   /** Chancellor TTS Master ON/OFF toggle */
   ttsEnabled: boolean;
+  /** Keep false so robotic OS browser voices NEVER replace OpenAI's smooth studio voice */
+  allowBrowserVoiceFallback: boolean;
   /** Editable Station Welcome TTS Studio configuration */
   welcomeEnabled: boolean;
   welcomeScript: string;
@@ -232,6 +243,7 @@ export const DEFAULT_AI_RADIO_CONFIG: AiRadioConfig = {
   stationOfflineMessage: OFFICIAL_RADIO_IDENTITY.defaultOfflineMessage,
   disabledStationIds: [],
   ttsEnabled: true,
+  allowBrowserVoiceFallback: false,
   welcomeEnabled: true,
   welcomeScript: OFFICIAL_RADIO_IDENTITY.initialWelcomeScript,
   welcomeApproved: true,
@@ -244,8 +256,8 @@ export const DEFAULT_AI_RADIO_CONFIG: AiRadioConfig = {
   crossfadeSeconds: 4.5,
   loudnessNormalization: true,
   djIntroFrequency: 'selective',
-  chancellorVoice: 'onyx',
-  chancellorVoiceSpeed: 0.94,
+  chancellorVoice: 'cedar',
+  chancellorVoiceSpeed: 0.92,
   commercials: OFFICIAL_STATION_COMMERCIALS,
   excludedTrackIds: [],
   includedTrackIds: [],

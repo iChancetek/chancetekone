@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getOpenAIClient, AI_CONFIG } from '@/lib/openai/config';
+import { AI_CONFIG, createOpenAIClientWithKey } from '@/lib/openai/config';
+import { getResolvedOpenAiApiKey } from '@/lib/server/aiRadioStore';
 import { tracedOpenAIWhisper } from '@/lib/telemetry/wyres';
 
 export async function POST(req: NextRequest) {
@@ -12,9 +13,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No audio file provided' }, { status: 400 });
     }
 
-    const openai = getOpenAIClient();
+    const { apiKey } = await getResolvedOpenAiApiKey();
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: 'OpenAI API key not configured. Connect your OpenAI API key in Admin → AI Radio to use OpenAI Whisper.' },
+        { status: 503 }
+      );
+    }
 
-    // Convert Blob to File object suitable for OpenAI SDK
+    const openai = createOpenAIClientWithKey(apiKey);
+
+    // Convert Blob to File object suitable for OpenAI Whisper SDK
     const audioFile = new File([file], 'audio.webm', { type: file.type || 'audio/webm' });
 
     const transcription = await tracedOpenAIWhisper(
@@ -27,11 +36,11 @@ export async function POST(req: NextRequest) {
       {
         name: 'voice-copilot:whisper-transcribe',
         feature: 'voice-transcription',
-        tags: ['voice-copilot', 'stt'],
+        tags: ['voice-copilot', 'stt', 'whisper'],
       }
     );
 
-    return NextResponse.json({ text: transcription.text });
+    return NextResponse.json({ text: transcription.text, model: AI_CONFIG.whisperModel });
   } catch (error: any) {
     console.error('Whisper transcription error:', error);
     return NextResponse.json({ error: error.message || 'Transcription failed' }, { status: 500 });

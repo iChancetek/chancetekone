@@ -1603,6 +1603,7 @@ class ChancellorBroadcastEngine {
         volume: this.volume,
         isMuted: this.isMuted,
         speed: this.config.chancellorVoiceSpeed,
+        allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
       });
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
@@ -1739,6 +1740,7 @@ class ChancellorBroadcastEngine {
         volume: this.volume,
         isMuted: this.isMuted,
         speed: this.config.chancellorVoiceSpeed,
+        allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
       });
 
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
@@ -1754,8 +1756,11 @@ class ChancellorBroadcastEngine {
         this.ttsMetrics = {
           ...this.ttsMetrics,
           announcementFailures: this.ttsMetrics.announcementFailures + 1,
-          lastError: playback.error || 'Voice playback skipped on browser',
+          lastError: body?.ttsError || playback.error || 'OpenAI Studio Voice unavailable',
+          serviceStatus: body?.openaiConfigured === false ? 'error' : 'fallback',
         };
+        // Brief readable display pause without robotic voice, then smoothly continue music
+        await new Promise<void>((resolve) => setTimeout(resolve, 1_800));
       }
 
       this.postHealthTelemetry({
@@ -1771,13 +1776,19 @@ class ChancellorBroadcastEngine {
         serviceStatus: 'error',
       };
       // Never block or halt music playback when TTS errors!
-      if (this.sessionToken === token && this.listenerPowerOn && this.chancellorScript) {
+      if (
+        this.sessionToken === token &&
+        this.listenerPowerOn &&
+        this.chancellorScript &&
+        this.config.allowBrowserVoiceFallback
+      ) {
         await playChancellorAudioOrFallback({
           audioUrl: null,
           script: this.chancellorScript,
           volume: this.volume,
           isMuted: this.isMuted,
           speed: this.config.chancellorVoiceSpeed,
+          allowBrowserFallback: true,
         });
       }
     } finally {

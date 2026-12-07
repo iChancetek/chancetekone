@@ -19,6 +19,7 @@ import {
   DjIntroFrequency,
   OFFICIAL_RADIO_IDENTITY,
   OFFICIAL_STATION_COMMERCIALS,
+  OpenAiVoiceStatus,
   PlaybackRecoveryEvent,
   RADIO_STATIONS,
   RadioAdminAuditEntry,
@@ -32,10 +33,12 @@ import {
 const COLLECTION = 'ai_radio_config';
 const CONFIG_DOC_ID = 'chancellor_neo_soul_rnb';
 const HEALTH_DOC_ID = 'chancellor_playback_health';
+const SECRET_DOC_ID = 'chancellor_openai_secret';
 const CACHE_TTL_MS = 3_000;
 
 let configMemoryCache: { config: AiRadioConfig; ts: number } | null = null;
 let healthMemoryCache: { data: RadioHealthStoreData; ts: number } | null = null;
+let secretMemoryCache: { apiKey: string; ts: number } | null = null;
 
 function canUseFirebaseAdmin(): boolean {
   return Boolean(
@@ -51,6 +54,10 @@ function getLocalConfigPath(): string {
 
 function getLocalHealthPath(): string {
   return path.join(process.cwd(), '.data', 'ai_radio_health.json');
+}
+
+function getLocalSecretPath(): string {
+  return path.join(process.cwd(), '.data', 'ai_radio_secret.json');
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -140,7 +147,7 @@ export function sanitizeAiRadioConfig(
     ? Math.max(0.82, Math.min(1.12, Math.round(speedRaw * 100) / 100))
     : base.chancellorVoiceSpeed;
 
-  const validVoices: ChancellorVoiceId[] = ['onyx', 'ash', 'echo'];
+  const validVoices: ChancellorVoiceId[] = ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'];
   const chancellorVoice: ChancellorVoiceId = validVoices.includes(input.chancellorVoice)
     ? input.chancellorVoice
     : base.chancellorVoice;
@@ -205,6 +212,10 @@ export function sanitizeAiRadioConfig(
       disabledStationIds,
       ttsEnabled:
         typeof input.ttsEnabled === 'boolean' ? input.ttsEnabled : base.ttsEnabled !== false,
+      allowBrowserVoiceFallback:
+        typeof input.allowBrowserVoiceFallback === 'boolean'
+          ? input.allowBrowserVoiceFallback
+          : Boolean(base.allowBrowserVoiceFallback),
       welcomeEnabled:
         typeof input.welcomeEnabled === 'boolean'
           ? input.welcomeEnabled
@@ -529,4 +540,106 @@ export async function applyAdminHealthAction(params: {
   });
 
   return persistRadioHealth(health);
+}
+
+// ── Server-Only OpenAI API Key Vault (NEVER exposed in public config GETs) ───
+
+function cleanApiKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  if (!cleaned || cleaned === 'dummy-key-for-build' || cleaned.length < 20) return '';
+  return cleaned;
+}
+
+function maskApiKey(key: string): string | null {
+  if (!key || key.length < 10) return null;
+  return `${key.slice(0, 7)}...${key.slice(-4)}`;
+}
+
+/**
+ * Resolves the active OpenAI API key server-side ONLY:
+ * 1. `process.env.OPENAI_API_KEY` (Firebase App Hosting Secret / `.env.local`)
+ * 2. Server-only Firestore vault doc (`ai_radio_config/chancellor_openai_secret`)
+ */
+export async function getResolvedOpenAiApiKey(): Promise<{
+  apiKey: string;
+  source: 'env' | 'admin-vault' | 'none';
+}> {
+  const envKey = cleanApiKey(process.env.OPENAI_API_KEY);
+  if (envKey) {
+    return { apiKey: envKey, source: 'env' };
+  }
+
+  if (secretMemoryCache && Date.now() - secretMemoryCache.ts < 15_000) {
+    return secretMemoryCache.apiKey
+      ? { apiKey: secretMemoryCache.apiKey, source: 'admin-vault' }
+      : { apiKey: '', source: 'none' };
+  }
+
+  let cloudKey = '';
+  if (canUseFirebaseAdmin()) {
+    try {
+      const snapData = await withTimeout(
+        (async () => {
+          const { adminDb } = await getFirebaseAdmin();
+          const snap = await adminDb.collection(COLLECTION).doc(SECRET_DOC_ID).get();
+          return snap.exists ? (snap.data() as any) : null;
+        })(),
+        5_000,
+        null
+      );
+      cloudKey = cleanApiKey(snapData?.openaiApiKey);
+    } catch {
+      cloudKey = '';
+    }
+  }
+
+  const localData = readLocalJson<{ openaiApiKey?: string }>(getLocalSecretPath());
+  const localKey = cleanApiKey(localData?.openaiApiKey);
+  const resolved = cloudKey || localKey;
+
+  secretMemoryCache = { apiKey: resolved, ts: Date.now() };
+  return resolved
+    ? { apiKey: resolved, source: 'admin-vault' }
+    : { apiKey: '', source: 'none' };
+}
+
+export async function getOpenAiKeyStatus(): Promise<OpenAiVoiceStatus> {
+  const { apiKey, source } = await getResolvedOpenAiApiKey();
+  return {
+    configured: Boolean(apiKey),
+    source,
+    maskedKey: maskApiKey(apiKey),
+    llmModel: process.env.OPENAI_MODEL || 'gpt-6.1-terra',
+    ttsModel: 'gpt-4o-mini-tts',
+    whisperModel: 'whisper-1',
+  };
+}
+
+export async function saveServerOpenAiApiKey(rawKey: string): Promise<OpenAiVoiceStatus> {
+  const cleaned = cleanApiKey(rawKey);
+  const payload = {
+    openaiApiKey: cleaned,
+    updatedAt: new Date().toISOString(),
+  };
+
+  writeLocalJson(getLocalSecretPath(), payload);
+
+  if (canUseFirebaseAdmin()) {
+    try {
+      await withTimeout(
+        (async () => {
+          const { adminDb } = await getFirebaseAdmin();
+          await adminDb.collection(COLLECTION).doc(SECRET_DOC_ID).set(payload, { merge: false });
+        })(),
+        6_000,
+        undefined
+      );
+    } catch (err) {
+      console.warn('[aiRadioStore] Firestore secret vault write warning (saved locally):', err);
+    }
+  }
+
+  secretMemoryCache = { apiKey: cleaned, ts: Date.now() };
+  return getOpenAiKeyStatus();
 }

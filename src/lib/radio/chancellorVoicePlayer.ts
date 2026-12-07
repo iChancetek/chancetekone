@@ -262,6 +262,8 @@ export async function playChancellorAudioOrFallback(params: {
   volume?: number;
   isMuted?: boolean;
   speed?: number;
+  /** Default false so robotic OS browser voices NEVER replace OpenAI's smooth studio voice */
+  allowBrowserFallback?: boolean;
 }): Promise<{ played: boolean; mode: 'openai-tts' | 'recorded-audio' | 'browser-voice' | 'silent'; error?: string }> {
   if (typeof window === 'undefined') {
     return { played: false, mode: 'silent' };
@@ -338,7 +340,17 @@ export async function playChancellorAudioOrFallback(params: {
     }
   }
 
-  // Automatic audible fallback if server TTS returned null or audio element failed
+  // Only use OS browser speech if explicitly opted in — prevents robotic voices from replacing OpenAI Studio TTS
+  if (!params.allowBrowserFallback) {
+    return {
+      played: false,
+      mode: 'silent',
+      error: rawUrl
+        ? 'Could not decode studio audio stream on this browser.'
+        : 'OpenAI Studio Voice requires an active OpenAI API key (connect in Admin → AI Radio).',
+    };
+  }
+
   const spoke = await speakWithBrowserChancellorFallback(params.script, {
     volume: params.volume,
     isMuted: params.isMuted,

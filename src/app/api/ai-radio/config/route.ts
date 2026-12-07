@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyServerUser, isAdminEmail } from '@/lib/auth/serverAuth';
-import { getServerAiRadioConfig, saveServerAiRadioConfig } from '@/lib/server/aiRadioStore';
+import {
+  getOpenAiKeyStatus,
+  getServerAiRadioConfig,
+  saveServerAiRadioConfig,
+  saveServerOpenAiApiKey,
+} from '@/lib/server/aiRadioStore';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,12 +28,16 @@ async function isAuthorizedAdmin(request: NextRequest): Promise<boolean> {
 
 /**
  * GET /api/ai-radio/config
- * Publicly readable broadcast configuration for ChanceTEK One AI Internet Radio.
+ * Publicly readable broadcast configuration for ChanceTEK One AI Internet Radio
+ * plus non-sensitive OpenAI Studio Voice status (never exposes raw API keys).
  */
 export async function GET() {
   try {
-    const config = await getServerAiRadioConfig();
-    return NextResponse.json({ ok: true, config }, { headers: NO_STORE });
+    const [config, openaiStatus] = await Promise.all([
+      getServerAiRadioConfig(),
+      getOpenAiKeyStatus(),
+    ]);
+    return NextResponse.json({ ok: true, config, openaiStatus }, { headers: NO_STORE });
   } catch (err: any) {
     return NextResponse.json(
       { ok: false, error: err?.message || 'Failed to load AI Internet Radio config.' },
@@ -39,8 +48,8 @@ export async function GET() {
 
 /**
  * POST /api/ai-radio/config
- * Admin-only update for commercial frequency, approved commercials, weather/entertainment toggles,
- * crossfade duration, voice speed, and Neo Soul / R&B catalog overrides.
+ * Admin-only update for broadcast config, TTS voice/welcome studio, global availability,
+ * and optional server-side OpenAI API key connection (stored separately in server vault).
  */
 export async function POST(request: NextRequest) {
   try {
@@ -60,8 +69,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const config = await saveServerAiRadioConfig(body.config || body);
-    return NextResponse.json({ ok: true, config }, { headers: NO_STORE });
+    if (typeof body.openaiApiKey === 'string') {
+      await saveServerOpenAiApiKey(body.openaiApiKey);
+    }
+
+    const configPatch = body.config || (body.openaiApiKey !== undefined && Object.keys(body).length === 1 ? null : body);
+    const config = configPatch
+      ? await saveServerAiRadioConfig(configPatch)
+      : await getServerAiRadioConfig();
+    const openaiStatus = await getOpenAiKeyStatus();
+
+    return NextResponse.json({ ok: true, config, openaiStatus }, { headers: NO_STORE });
   } catch (err: any) {
     return NextResponse.json(
       { ok: false, error: err?.message || 'Failed to save AI Internet Radio config.' },
@@ -69,4 +87,3 @@ export async function POST(request: NextRequest) {
     );
   }
 }
-
