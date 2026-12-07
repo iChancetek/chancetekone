@@ -861,18 +861,20 @@ export const ChancellorRadioStudio: React.FC = () => {
                   <span className="absolute -inset-2 rounded-full bg-gradient-to-tr from-brand-gold/55 via-fuchsia-500/45 to-cyan-400/40 blur-md animate-pulse" />
                 )}
                 <div
-                  className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border-2 transition-all ${snap.chancellorSpeaking
-                      ? 'border-brand-gold shadow-[0_0_32px_rgba(245,195,68,0.55)]'
-                      : 'border-white/20 shadow-2xl'
+                  className={`relative w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border-2 transition-all bg-[#07060d] ${snap.chancellorSpeaking
+                      ? 'border-brand-gold shadow-[0_0_36px_rgba(245,195,68,0.55)]'
+                      : 'border-brand-gold/40 shadow-[0_14px_34px_rgba(0,0,0,0.85)]'
                     }`}
                 >
                   <Image
-                    src="/images/radio/chancellor_dj_avatar.jpg"
+                    src="/images/radio/chancellor_dj_avatar.jpg?v=2"
                     alt="Chancellor — Agentic AI Radio DJ"
                     fill
                     unoptimized
-                    className="object-cover"
+                    className="object-cover object-top scale-[1.03]"
                   />
+                  {/* Subtle obsidian/gold edge vignette so portrait melts seamlessly into studio card */}
+                  <div className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset ring-brand-gold/25 shadow-[inset_0_0_20px_rgba(7,6,13,0.6)]" />
                 </div>
                 <span
                   className={`absolute -bottom-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-mono font-black uppercase whitespace-nowrap border shadow-lg ${snap.chancellorSpeaking
