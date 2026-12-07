@@ -611,7 +611,7 @@ export async function getOpenAiKeyStatus(): Promise<OpenAiVoiceStatus> {
     source,
     maskedKey: maskApiKey(apiKey),
     llmModel: process.env.OPENAI_MODEL || 'gpt-6.1-terra',
-    ttsModel: 'gpt-4o-mini-tts',
+    ttsModel: process.env.OPENAI_TTS_MODEL || 'gpt-audio-1.5',
     whisperModel: 'whisper-1',
   };
 }

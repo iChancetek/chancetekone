@@ -313,7 +313,7 @@ async function synthesizeChancellorVoice(
 
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`v2|${voice}|${speed}|${cleanInput}`)
+    .update(`v3|${AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
     .digest('hex');
 
   if (!regenerate) {
@@ -343,10 +343,72 @@ async function synthesizeChancellorVoice(
   }
 
   const hdVoice = mapToHdFallbackVoice(voice);
+  let lastError = '';
 
-  // Attempt 1: OpenAI gpt-4o-mini-tts with full Calm Smooth Black Male FM DJ vocal instructions
-  // Attempt 2: OpenAI tts-1-hd (studio high-definition onyx/echo)
-  // Attempt 3: OpenAI tts-1 (onyx)
+  // Tier 1 & 2: Next-Gen OpenAI Studio Audio Models (`gpt-audio-1.5` -> `gpt-audio-mini`)
+  // Uses Chat Completions multimodal audio output (future-proof past Jan 2027 /v1/audio/speech deprecation)
+  const audioCompletionModels = Array.from(
+    new Set([
+      AI_CONFIG.studioAudioModel || 'gpt-audio-1.5',
+      AI_CONFIG.studioAudioFallbackModel || 'gpt-audio-mini',
+    ])
+  ).filter((m) => m && !m.startsWith('gpt-4o-mini-tts') && !m.startsWith('tts-'));
+
+  const paceNote =
+    speed <= 0.9
+      ? 'Deliver at a relaxed, unhurried late-night pace.'
+      : speed >= 1.04
+        ? 'Deliver at a smooth, crisp, upbeat pace.'
+        : 'Deliver at a calm, warm, natural conversational radio pace.';
+
+  for (const audioModel of audioCompletionModels) {
+    try {
+      const completion = await tracedOpenAIChatCompletion(
+        openai,
+        {
+          model: audioModel,
+          modalities: ['text', 'audio'],
+          audio: { voice, format: 'mp3' },
+          messages: [
+            {
+              role: 'system',
+              content: `${CHANCELLOR_VOICE_INSTRUCTIONS} ${paceNote} Read the user's exact broadcast script aloud word-for-word without adding, omitting, or changing any words, intros, or commentary.`,
+            },
+            {
+              role: 'user',
+              content: cleanInput,
+            },
+          ],
+        },
+        {
+          name: 'ai-radio:chancellor-voice',
+          feature: 'chancetek-ai-internet-radio',
+          category: 'voice_ai',
+          traceId,
+          parentRunId,
+          tags: ['ai-radio', 'chancellor', audioModel, voice],
+          metadata: { voice, speed, apiKeySource, mode: 'multimodal-audio' },
+        }
+      );
+
+      const base64Audio: string | undefined = completion?.choices?.[0]?.message?.audio?.data;
+      if (base64Audio && base64Audio.length > 200) {
+        const audioUrl = `data:audio/mpeg;base64,${base64Audio}`;
+        if (ttsAudioCache.size >= MAX_AUDIO_CACHE_ITEMS) {
+          const oldestKey = ttsAudioCache.keys().next().value;
+          if (oldestKey) ttsAudioCache.delete(oldestKey);
+        }
+        ttsAudioCache.set(cacheKey, { audioUrl, modelUsed: audioModel, createdAt: Date.now() });
+        return { audioUrl, modelUsed: audioModel, fromCache: false };
+      }
+      lastError = `${audioModel} returned no audio payload.`;
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      console.warn(`[Chancellor Studio Audio] Model ${audioModel} (${voice}) fallback:`, lastError);
+    }
+  }
+
+  // Tier 3–5: Fallback to OpenAI Speech Endpoint (`gpt-4o-mini-tts` -> `tts-1-hd` -> `tts-1`)
   const attempts: Array<{
     model: string;
     voice: string;
@@ -354,13 +416,13 @@ async function synthesizeChancellorVoice(
     speed?: number;
   }> = [
     {
-      model: 'gpt-4o-mini-tts',
+      model: AI_CONFIG.ttsModel || 'gpt-4o-mini-tts',
       voice,
       instructions: CHANCELLOR_VOICE_INSTRUCTIONS,
       speed,
     },
     {
-      model: 'tts-1-hd',
+      model: AI_CONFIG.ttsHdFallbackModel || 'tts-1-hd',
       voice: hdVoice,
       speed,
     },
@@ -371,7 +433,6 @@ async function synthesizeChancellorVoice(
     },
   ];
 
-  let lastError = '';
   for (const attempt of attempts) {
     try {
       const buffer = await tracedOpenAITts(

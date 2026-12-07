@@ -571,7 +571,7 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
 
       const scriptToSpeak = body?.script || spot.script;
       if (body?.audioUrl) {
-        flash(`Auditioning Chancellor OpenAI Studio Voice (${body.voice || config.chancellorVoice} · ${body.modelUsed || 'gpt-4o-mini-tts'})...`);
+        flash(`Auditioning Chancellor OpenAI Studio Voice (${body.voice || config.chancellorVoice} · ${body.modelUsed || 'gpt-audio-1.5'})...`);
       } else if (!config.allowBrowserVoiceFallback) {
         flash(
           body?.ttsError ||
@@ -591,7 +591,7 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
       });
 
       if (playback.mode === 'openai-tts') {
-        flash(`Played Chancellor OpenAI Studio Voice (${body?.voice || config.chancellorVoice} · ${body?.modelUsed || 'gpt-4o-mini-tts'}).`);
+        flash(`Played Chancellor OpenAI Studio Voice (${body?.voice || config.chancellorVoice} · ${body?.modelUsed || 'gpt-audio-1.5'}).`);
       } else if (playback.mode === 'browser-voice') {
         flash('Played via temporary browser voice fallback (connect OpenAI API key above for smooth studio voice).');
       } else if (playback.error) {
@@ -969,7 +969,7 @@ export const ChancellorRadioAdminPanel: React.FC = () => {
               </p>
               <p className="text-[11px] text-neutral-300">
                 Engine: <strong className="text-brand-gold">{openaiStatus?.llmModel || 'gpt-6.1-terra'}</strong>{' '}
-                (DJ Script Writer) · <strong className="text-brand-gold">{openaiStatus?.ttsModel || 'gpt-4o-mini-tts'}</strong>{' '}
+                (DJ Script Writer) · <strong className="text-brand-gold">{openaiStatus?.ttsModel || 'gpt-audio-1.5'}</strong>{' '}
                 (Smooth Black Male Voice: <code className="text-white">{config.chancellorVoice}</code>) ·{' '}
                 <strong className="text-brand-gold">{openaiStatus?.whisperModel || 'whisper-1'}</strong> (Whisper Dictation)
                 {openaiStatus?.maskedKey ? ` · Key: ${openaiStatus.maskedKey} (${openaiStatus.source})` : ''}

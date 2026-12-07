@@ -1,13 +1,15 @@
 import OpenAI from 'openai';
 
 // Centralized AI Model Configuration
-// Primary LLM: gpt-6.1-terra (with gpt-5.4-mini fallback)
+// Primary LLM (text/vision/scripts): gpt-6.1-terra (with gpt-5.4-mini fallback)
+// Next-Gen Studio Audio Synthesis: gpt-audio-1.5 (with gpt-audio-mini -> gpt-4o-mini-tts -> tts-1-hd -> tts-1 fallback)
 // Speech-to-Text: OpenAI Whisper (whisper-1)
-// Studio Text-to-Speech: gpt-4o-mini-tts (with tts-1-hd / tts-1 fallback)
 export const AI_CONFIG = {
   defaultModel: process.env.OPENAI_MODEL || 'gpt-6.1-terra',
   fallbackModel: 'gpt-5.4-mini',
   whisperModel: 'whisper-1',
+  studioAudioModel: process.env.OPENAI_TTS_MODEL || 'gpt-audio-1.5',
+  studioAudioFallbackModel: 'gpt-audio-mini',
   ttsModel: 'gpt-4o-mini-tts',
   ttsHdFallbackModel: 'tts-1-hd',
   ttsLegacyModel: 'tts-1',
