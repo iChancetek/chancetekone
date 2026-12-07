@@ -6,7 +6,7 @@ import { ResolvedShareMetadata } from '@/lib/sharing/shareMetadataService';
 
 const PRODUCTION_ORIGIN = process.env.NEXT_PUBLIC_APP_URL || 'https://chancetekone.us';
 
-export const RADIO_SHARE_COVER_PATH = '/images/radio/chancellor_radio_share_cover.jpg';
+export const RADIO_SHARE_COVER_PATH = '/images/radio/chancellor_radio_share_cover.jpg?v=5';
 
 /**
  * Builds rich, crawler-safe social sharing metadata for ChanceTEK One AI Internet Radio

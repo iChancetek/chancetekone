@@ -75,6 +75,7 @@ function formatTime(sec: number): string {
 }
 
 const DEFAULT_RNB_COVER = '/images/genres/rnb-neo-soul.jpg';
+const STATION_STANDBY_COVER = '/images/radio/chancellor_radio_station_art.jpg?v=3';
 
 const SafeRadioThumb: React.FC<{ src?: string; alt: string; className?: string }> = ({
   src,
@@ -219,15 +220,23 @@ export const ChancellorRadioStudio: React.FC = () => {
   const progressPct =
     snap.duration > 0 ? Math.min(100, (snap.currentTime / snap.duration) * 100) : 0;
 
-  // Always preserve crisp, authentic album cover art for the current song playing
-  // (hydrates embedded IndexedDB APIC cover art when available and never goes blank).
-  const activeArtworkTrack = snap.currentTrack || snap.upNext[0] || null;
+  const radioPoweredOn = snap.listenerPowerOn && snap.phase !== 'off' && snap.phase !== 'offline';
+
+  // When ON AIR / live, always display the current playing song's exact album cover art;
+  // when OFF AIR / Standby, showcase the flagship futuristic Agentic AI Radio station cover art!
+  const showingLiveSongCover = Boolean(radioPoweredOn && snap.currentTrack);
+  const activeArtworkTrack = showingLiveSongCover ? snap.currentTrack : null;
   const activeArtworkTrackId = activeArtworkTrack?.id || '';
   const activeArtworkRawCover = activeArtworkTrack?.coverUrl || '';
 
   useEffect(() => {
     let cancelled = false;
     setCoverFailed(false);
+
+    if (!showingLiveSongCover) {
+      setHydratedCoverUrl(STATION_STANDBY_COVER);
+      return;
+    }
 
     const directValid =
       activeArtworkRawCover && !activeArtworkRawCover.startsWith('indexeddb://')
@@ -258,9 +267,13 @@ export const ChancellorRadioStudio: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeArtworkTrackId, activeArtworkRawCover]);
+  }, [showingLiveSongCover, activeArtworkTrackId, activeArtworkRawCover]);
 
-  const displayCoverUrl = coverFailed ? DEFAULT_RNB_COVER : hydratedCoverUrl || DEFAULT_RNB_COVER;
+  const displayCoverUrl = showingLiveSongCover
+    ? coverFailed
+      ? DEFAULT_RNB_COVER
+      : hydratedCoverUrl || DEFAULT_RNB_COVER
+    : STATION_STANDBY_COVER;
 
   const breakFreq = Math.max(1, config.commercialFrequency || 3);
   const songsUntilBreak = Math.max(0, breakFreq - snap.completedSongsSinceBreak);
@@ -333,7 +346,6 @@ export const ChancellorRadioStudio: React.FC = () => {
   })();
 
   const eligiblePool = engine.getEligiblePool();
-  const radioPoweredOn = snap.listenerPowerOn && snap.phase !== 'off' && snap.phase !== 'offline';
   const activeFreq = STATION_FREQUENCIES[snap.activeStationId] || '98.7 AI';
 
   return (
@@ -460,100 +472,106 @@ export const ChancellorRadioStudio: React.FC = () => {
 
           {/* ── Centerpiece Stage: Prominent Upright Album Cover Art + Peeking Vinyl + Master Power Console ── */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            {/* Prominent, Unobstructed Square Album Cover Art Showcase with Sleek Peeking Spinning Vinyl */}
+            {/* Prominent, Unobstructed Square Artwork Showcase (Live Song Cover when ON AIR · Futuristic AI Station Cover on Standby) */}
             <div className="lg:col-span-4 flex flex-col items-center justify-center gap-3.5">
-              <div className="relative flex items-center justify-center pr-6 sm:pr-8">
-                {/* Color-matched dynamic ambient glow generated from the current song's actual cover art */}
-                {activeArtworkTrack && (
+              <div
+                className={`relative flex items-center justify-center transition-all duration-500 ${
+                  showingLiveSongCover ? 'pr-6 sm:pr-8' : ''
+                }`}
+              >
+                {/* Color-matched dynamic ambient glow generated from the active cover artwork */}
+                <div
+                  className={`pointer-events-none absolute -inset-4 rounded-3xl overflow-hidden transition-opacity duration-700 ${
+                    snap.isLive ? 'opacity-65' : 'opacity-45'
+                  }`}
+                >
+                  <Image
+                    src={displayCoverUrl}
+                    alt=""
+                    fill
+                    unoptimized
+                    aria-hidden="true"
+                    className="object-cover blur-2xl scale-110"
+                  />
+                </div>
+
+                {/* Sleek Spinning Metallic Vinyl Record Peeking Out Behind Right Edge When Playing a Song */}
+                {showingLiveSongCover && (
                   <div
-                    className={`pointer-events-none absolute -inset-4 rounded-3xl overflow-hidden transition-opacity duration-700 ${snap.isLive ? 'opacity-65' : 'opacity-30'
-                      }`}
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 w-44 h-44 sm:w-52 sm:h-52 rounded-full border border-brand-gold/40 shadow-[0_18px_45px_rgba(0,0,0,0.9)] transition-transform duration-700 ${
+                      snap.isLive && snap.phase !== 'paused'
+                        ? 'translate-x-2 sm:translate-x-3 animate-spin-slow'
+                        : '-translate-x-5 opacity-75'
+                    }`}
+                    style={{
+                      background:
+                        'repeating-radial-gradient(circle at center, #09080f 0px, #09080f 3px, #191624 4px, #0d0b15 6px)',
+                    }}
                   >
-                    <Image
-                      src={displayCoverUrl}
-                      alt=""
-                      fill
-                      unoptimized
-                      aria-hidden="true"
-                      className="object-cover blur-2xl scale-110"
-                    />
+                    {/* Iridescent studio reflection across vinyl grooves */}
+                    <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_45deg,transparent_0deg,rgba(245,195,68,0.18)_45deg,transparent_95deg,rgba(199,125,255,0.16)_220deg,transparent_275deg)]" />
+                    {/* Gold Center Record Label */}
+                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-gradient-to-br from-[#ffe27a] via-brand-gold to-amber-700 border-2 border-black/70 flex items-center justify-center shadow-inner">
+                      <div className="w-3.5 h-3.5 rounded-full bg-[#06050a] border border-brand-gold/70" />
+                    </div>
                   </div>
                 )}
 
-                {/* Sleek Spinning Metallic Vinyl Record Peeking Out Behind Right Edge of Album Sleeve */}
-                <div
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 w-44 h-44 sm:w-52 sm:h-52 rounded-full border border-brand-gold/40 shadow-[0_18px_45px_rgba(0,0,0,0.9)] transition-transform duration-700 ${snap.isLive && snap.phase !== 'paused'
-                      ? 'translate-x-2 sm:translate-x-3 animate-spin-slow'
-                      : '-translate-x-5 opacity-75'
-                    }`}
-                  style={{
-                    background:
-                      'repeating-radial-gradient(circle at center, #09080f 0px, #09080f 3px, #191624 4px, #0d0b15 6px)',
-                  }}
-                >
-                  {/* Iridescent studio reflection across vinyl grooves */}
-                  <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_45deg,transparent_0deg,rgba(245,195,68,0.18)_45deg,transparent_95deg,rgba(199,125,255,0.16)_220deg,transparent_275deg)]" />
-                  {/* Gold Center Record Label */}
-                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-gradient-to-br from-[#ffe27a] via-brand-gold to-amber-700 border-2 border-black/70 flex items-center justify-center shadow-inner">
-                    <div className="w-3.5 h-3.5 rounded-full bg-[#06050a] border border-brand-gold/70" />
-                  </div>
-                </div>
-
-                {/* Unobstructed, Crisp, Upright Current Song Album Cover Art Frame */}
-                <div className="relative z-10 w-48 h-48 sm:w-56 sm:h-56 rounded-2xl overflow-hidden border-2 border-brand-gold/75 bg-neutral-950 shadow-[0_24px_65px_rgba(0,0,0,0.95),0_0_32px_rgba(245,195,68,0.22)]">
-                  {activeArtworkTrack ? (
-                    <Image
-                      src={displayCoverUrl}
-                      alt={`${activeArtworkTrack.title} — ${activeArtworkTrack.artistName}`}
-                      fill
-                      unoptimized
-                      priority
-                      className="object-cover"
-                      onError={() => setCoverFailed(true)}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#23143f] via-[#0e0a1a] to-black">
-                      <Disc3 className="w-20 h-20 text-brand-gold/80" />
-                    </div>
-                  )}
+                {/* Unobstructed, Crisp, Upright Cover Art Frame */}
+                <div className="relative z-10 w-48 h-48 sm:w-56 sm:h-56 rounded-2xl overflow-hidden border-2 border-brand-gold/75 bg-[#05040a] shadow-[0_24px_65px_rgba(0,0,0,0.95),0_0_36px_rgba(245,195,68,0.24)]">
+                  <Image
+                    src={displayCoverUrl}
+                    alt={
+                      activeArtworkTrack
+                        ? `${activeArtworkTrack.title} — ${activeArtworkTrack.artistName}`
+                        : `${OFFICIAL_RADIO_IDENTITY.stationNameTitle} — Agentic AI Internet Radio`
+                    }
+                    fill
+                    unoptimized
+                    priority
+                    className="object-cover"
+                    onError={() => {
+                      if (showingLiveSongCover) setCoverFailed(true);
+                    }}
+                  />
 
                   {/* Subtle glass edge sheen — keeps 100% of artwork bright & unobstructed */}
                   <div className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/20 bg-gradient-to-tr from-transparent via-transparent to-white/[0.08]" />
 
                   {/* Live State Pill on Top Corner of Cover Art */}
-                  {activeArtworkTrack && (
-                    <div className="absolute top-2.5 left-2.5 z-20">
+                  <div className="absolute top-2.5 left-2.5 z-20">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[9px] font-mono font-black uppercase tracking-wider backdrop-blur-md border shadow-lg ${
+                        snap.phase === 'commercial-break'
+                          ? 'bg-amber-500/85 border-amber-200/80 text-black'
+                          : snap.phase === 'crossfading'
+                            ? 'bg-cyan-500/85 border-cyan-200/80 text-black'
+                            : showingLiveSongCover
+                              ? 'bg-black/75 border-brand-gold/70 text-brand-gold'
+                              : 'bg-black/75 border-brand-gold/55 text-[#ffe68a]'
+                      }`}
+                    >
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[9px] font-mono font-black uppercase tracking-wider backdrop-blur-md border shadow-lg ${snap.phase === 'commercial-break'
-                            ? 'bg-amber-500/85 border-amber-200/80 text-black'
-                            : snap.phase === 'crossfading'
-                              ? 'bg-cyan-500/85 border-cyan-200/80 text-black'
-                              : snap.isLive
-                                ? 'bg-black/75 border-brand-gold/70 text-brand-gold'
-                                : 'bg-black/75 border-white/25 text-neutral-200'
-                          }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${snap.phase === 'commercial-break'
-                              ? 'bg-black animate-ping'
-                              : snap.isLive
-                                ? 'bg-emerald-400 animate-pulse'
-                                : 'bg-brand-gold/70'
-                            }`}
-                        />
-                        <span>
-                          {snap.phase === 'commercial-break'
-                            ? 'Commercial Break'
-                            : snap.phase === 'crossfading'
-                              ? '15s DJ Blend'
-                              : snap.currentTrack && radioPoweredOn
-                                ? 'Now Playing'
-                                : 'Up First'}
-                        </span>
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          snap.phase === 'commercial-break'
+                            ? 'bg-black animate-ping'
+                            : showingLiveSongCover
+                              ? 'bg-emerald-400 animate-pulse'
+                              : 'bg-brand-gold'
+                        }`}
+                      />
+                      <span>
+                        {snap.phase === 'commercial-break'
+                          ? 'Commercial Break'
+                          : snap.phase === 'crossfading'
+                            ? '15s DJ Blend'
+                            : showingLiveSongCover
+                              ? 'Now Playing'
+                              : 'Agentic AI Radio'}
                       </span>
-                    </div>
-                  )}
+                    </span>
+                  </div>
 
                   {/* Precision Bottom Track Progress Bar Integrated Cleanly Into Sleeve Rim */}
                   <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/70">
@@ -565,8 +583,8 @@ export const ChancellorRadioStudio: React.FC = () => {
                 </div>
               </div>
 
-              {/* Clean Metadata Pill Below Album Jacket (Never Covers Artwork) */}
-              {activeArtworkTrack && (
+              {/* Clean Metadata Pill Below Cover Art (Never Covers Artwork) */}
+              {activeArtworkTrack ? (
                 <div className="px-3.5 py-1 rounded-full bg-[#08070f]/95 border border-brand-gold/45 text-[10px] font-mono font-bold text-brand-gold shadow-xl flex items-center gap-2">
                   <span>{activeArtworkTrack.subgenre}</span>
                   {activeArtworkTrack.releaseYear && (
@@ -577,6 +595,14 @@ export const ChancellorRadioStudio: React.FC = () => {
                   )}
                   <span className="text-white/25">•</span>
                   <span className="text-cyan-300">{activeArtworkTrack.bpm} BPM</span>
+                </div>
+              ) : (
+                <div className="px-3.5 py-1 rounded-full bg-[#08070f]/95 border border-brand-gold/45 text-[10px] font-mono font-bold text-brand-gold shadow-xl flex items-center gap-2">
+                  <span>Neo Soul &amp; R&amp;B</span>
+                  <span className="text-white/25">•</span>
+                  <span className="text-white">Agentic AI Agents</span>
+                  <span className="text-white/25">•</span>
+                  <span className="text-cyan-300">24/7 Live</span>
                 </div>
               )}
             </div>

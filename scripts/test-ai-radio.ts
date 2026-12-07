@@ -319,7 +319,7 @@ check('Shared AI Radio enforces 3-song guest preview with DJ Chancellor signup a
   };
   const meta = buildRadioStationShareMetadata(mockSnap);
   assert.equal(meta.coverUrl, RADIO_SHARE_COVER_PATH);
-  assert.equal(meta.coverUrl, '/images/radio/chancellor_radio_share_cover.jpg');
+  assert.ok(meta.coverUrl.startsWith('/images/radio/chancellor_radio_share_cover.jpg'));
   assert.ok(meta.canonicalUrl.includes('shared=1'));
   assert.ok(meta.canonicalUrl.includes('station=90s-2000s'));
   assert.ok(meta.metadataBadges.includes('3 Free Guest Songs'));

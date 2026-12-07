@@ -127,7 +127,7 @@ function SignupRedirectContent() {
           <div className="rounded-2xl overflow-hidden border border-brand-gold/35 bg-[#07060d] shadow-xl">
             <div className="relative w-full aspect-[16/9]">
               <Image
-                src="/images/radio/chancellor_radio_share_cover.jpg"
+                src="/images/radio/chancellor_radio_share_cover.jpg?v=5"
                 alt="ChanceTEK One AI Internet Radio — Hosted by DJ Chancellor"
                 fill
                 unoptimized
