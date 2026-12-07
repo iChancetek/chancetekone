@@ -2,24 +2,31 @@
  * CHANCETEK ONE AI INTERNET RADIO — Automated Verification Suite
  *
  * Verifies:
- * 1. Official station identity & all 8 approved Station Identification commercials
+ * 1. Official station identity, 3 decade stations, & all 8 approved Station Identification commercials
  * 2. Neo Soul / R&B metadata discovery & non-format exclusion (plus admin overrides)
- * 3. Weighted random rotation & artist/song diversity controls
- * 4. Automated Commercial Break scheduler (exact every-3-completed-songs cadence)
- * 5. Commercial rotation non-repetition & config sanitization
+ * 3. Decade-based station filtering (All Eras, 70s–80s, 90s–2000s) & exclusion of unverified years
+ * 4. Dynamic Station Welcome script formatting (never announces example song unless actually playing)
+ * 5. Weighted random rotation, artist/song diversity, & temporary failure suppression
+ * 6. Automated Commercial Break scheduler (exact every-3-completed-songs cadence)
+ * 7. Commercial rotation non-repetition & config sanitization (power, TTS, welcome, decade controls)
  */
 
 import assert from 'node:assert/strict';
 import { Track } from '../src/types/media';
 import {
   DEFAULT_AI_RADIO_CONFIG,
+  getRadioStationDefinition,
   OFFICIAL_RADIO_IDENTITY,
   OFFICIAL_STATION_COMMERCIALS,
+  RADIO_STATIONS,
 } from '../src/types/aiRadio';
 import {
   buildChancellorQueue,
   classifyTrackForNeoSoulRnbRadio,
+  computeStationPoolCounts,
   discoverEligibleNeoSoulRnbTracks,
+  filterTracksForStation,
+  formatLiveWelcomeScript,
   pickNextApprovedCommercial,
   selectNextChancellorTrack,
   shouldTriggerCommercialBreak,
@@ -54,13 +61,20 @@ function makeTrack(overrides: Partial<Track> & { id: string; title: string; arti
 
 console.log('\n=== CHANCETEK ONE AI INTERNET RADIO — Verification Suite ===\n');
 
-check('Official station branding & all 8 Station Identification commercials match specification', () => {
+check('Official station branding, decade stations & all 8 Station Identification commercials match specification', () => {
   assert.equal(OFFICIAL_RADIO_IDENTITY.stationName, 'CHANCETEK ONE AI INTERNET RADIO');
   assert.equal(OFFICIAL_RADIO_IDENTITY.format, 'Neo Soul / R&B');
   assert.equal(OFFICIAL_RADIO_IDENTITY.hostName, 'Chancellor');
   assert.equal(OFFICIAL_RADIO_IDENTITY.tagline, 'Where Neo Soul Meets the Algorithm.');
   assert.equal(OFFICIAL_STATION_COMMERCIALS.length, 8);
   assert.equal(DEFAULT_AI_RADIO_CONFIG.commercialFrequency, 3);
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.stationEnabled, true);
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.ttsEnabled, true);
+  assert.equal(RADIO_STATIONS.length, 3);
+  assert.deepEqual(
+    RADIO_STATIONS.map((s) => s.id),
+    ['all-eras', '70s-80s', '90s-2000s']
+  );
   assert.ok(OFFICIAL_STATION_COMMERCIALS.every((c) => c.approved && c.script.length > 25));
 });
 
@@ -89,6 +103,57 @@ check('Neo Soul / R&B classifier approves authentic Soul/R&B & rejects non-forma
     classifyTrackForNeoSoulRnbRadio(houseTrack, { excludedTrackIds: [], includedTrackIds: ['t5'] }).eligible,
     true
   );
+});
+
+check('Decade stations strictly enforce verified release years and exclude missing/uncertain years', () => {
+  const catalog: Track[] = [
+    makeTrack({ id: 's70s', title: "Let's Get It On", artistName: 'Marvin Gaye', genre: 'Soul', releaseYear: 1973 }),
+    makeTrack({ id: 's80s', title: 'Never Too Much', artistName: 'Luther Vandross', genre: 'Classic R&B', releaseYear: 1981 }),
+    makeTrack({ id: 's90s', title: 'Brown Sugar', artistName: "D'Angelo", genre: 'Neo Soul', releaseYear: 1995 }),
+    makeTrack({ id: 's00s', title: 'Teenage Love Affair', artistName: 'Alicia Keys', genre: 'Neo Soul', releaseYear: 2007 }),
+    makeTrack({ id: 's20s', title: 'Snooze', artistName: 'SZA', genre: 'Contemporary R&B', releaseYear: 2022 }),
+    makeTrack({ id: 'sUnk', title: 'Mystery Jam', artistName: 'Maxwell', genre: 'Neo Soul', releaseYear: undefined }),
+  ];
+
+  const allPool = discoverEligibleNeoSoulRnbTracks(catalog);
+  assert.equal(allPool.length, 6);
+
+  const poolAll = filterTracksForStation(allPool, 'all-eras');
+  const pool7080 = filterTracksForStation(allPool, '70s-80s');
+  const pool9000 = filterTracksForStation(allPool, '90s-2000s');
+
+  assert.equal(poolAll.length, 6);
+  assert.deepEqual(pool7080.map((t) => t.id), ['s70s', 's80s']);
+  assert.deepEqual(pool9000.map((t) => t.id), ['s90s', 's00s']);
+
+  // Track with missing year MUST NOT appear in decade-specific stations
+  assert.equal(pool7080.some((t) => t.id === 'sUnk'), false);
+  assert.equal(pool9000.some((t) => t.id === 'sUnk'), false);
+
+  // Suppressed tracks are excluded cleanly without mutating the catalog
+  const suppressed = new Set(['s80s', 's00s']);
+  const counts = computeStationPoolCounts(allPool, suppressed);
+  assert.equal(counts['all-eras'], 4);
+  assert.equal(counts['70s-80s'], 1);
+  assert.equal(counts['90s-2000s'], 1);
+});
+
+check('Live welcome script dynamically injects actual scheduled track and never announces static example song', () => {
+  const formatted = formatLiveWelcomeScript({
+    template: OFFICIAL_RADIO_IDENTITY.initialWelcomeScript,
+    upcomingTrack: { title: 'Ascension', artistName: 'Maxwell' },
+    station: getRadioStationDefinition('90s-2000s'),
+  });
+  assert.ok(formatted.includes("'Ascension' by Maxwell"), `Expected actual track in welcome, got: ${formatted}`);
+  assert.equal(formatted.includes('Teenage Love Affair'), false, 'Must never announce example song when another track plays');
+  assert.ok(formatted.includes('90s–2000s'), 'Expected decade station context in welcome');
+
+  // Token template support
+  const custom = formatLiveWelcomeScript({
+    template: 'Welcome! Spinning {songTitle} from {artistName}.',
+    upcomingTrack: { title: 'Golden', artistName: 'Jill Scott' },
+  });
+  assert.equal(custom, 'Welcome! Spinning Golden from Jill Scott.');
 });
 
 check('Discovery deduplicates tracks & weighted rotation enforces artist separation and diversity', () => {
@@ -132,17 +197,13 @@ check('Discovery deduplicates tracks & weighted rotation enforces artist separat
 });
 
 check('Commercial break scheduler fires strictly after every 3 completed songs (and respects admin settings)', () => {
-  // Sequence: SONG 1 -> SONG 2 -> SONG 3 -> BREAK -> SONG 4 -> SONG 5 -> SONG 6 -> BREAK
   const cfg = { commercialsEnabled: true, commercialFrequency: 3 };
   assert.equal(shouldTriggerCommercialBreak(0, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(1, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(2, cfg), false);
   assert.equal(shouldTriggerCommercialBreak(3, cfg), true);
 
-  // Disabled commercials never trigger
   assert.equal(shouldTriggerCommercialBreak(3, { commercialsEnabled: false, commercialFrequency: 3 }), false);
-
-  // Custom frequency (e.g. every 5 completed songs)
   assert.equal(shouldTriggerCommercialBreak(4, { commercialsEnabled: true, commercialFrequency: 5 }), false);
   assert.equal(shouldTriggerCommercialBreak(5, { commercialsEnabled: true, commercialFrequency: 5 }), true);
 });
@@ -164,17 +225,26 @@ check('Commercial spot rotator picks only approved spots and avoids recent repea
   assert.equal(pickNextApprovedCommercial(allPaused, []), null);
 });
 
-check('Config sanitizer clamps out-of-range frequency, crossfade, and voice speed safely', () => {
+check('Config sanitizer safely clamps ranges and preserves station power, TTS & welcome settings', () => {
   const sanitized = sanitizeAiRadioConfig({
     commercialFrequency: 99,
     crossfadeSeconds: -5,
     chancellorVoiceSpeed: 4.5,
+    stationEnabled: false,
+    ttsEnabled: false,
+    welcomeEnabled: false,
+    welcomeScript: 'Custom Chancellor welcome script.',
+    disabledStationIds: ['70s-80s', 'invalid-station'],
   });
   assert.equal(sanitized.commercialFrequency, 20);
   assert.equal(sanitized.crossfadeSeconds, 0);
   assert.equal(sanitized.chancellorVoiceSpeed, 1.12);
+  assert.equal(sanitized.stationEnabled, false);
+  assert.equal(sanitized.ttsEnabled, false);
+  assert.equal(sanitized.welcomeEnabled, false);
+  assert.equal(sanitized.welcomeScript, 'Custom Chancellor welcome script.');
+  assert.deepEqual(sanitized.disabledStationIds, ['70s-80s']);
   assert.equal(sanitized.stationName, OFFICIAL_RADIO_IDENTITY.stationName);
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);
-

@@ -6,14 +6,20 @@
  * without creating duplicate libraries or copying audio files.
  */
 
-import { Track } from '@/types/media';
+import { Album, Track } from '@/types/media';
 import {
   AiRadioConfig,
   EligibleRadioTrack,
+  getRadioStationDefinition,
+  OFFICIAL_RADIO_IDENTITY,
+  RADIO_STATIONS,
   RadioCommercialSpot,
+  RadioStationDefinition,
+  RadioStationId,
 } from '@/types/aiRadio';
 
 const HISTORY_STORAGE_KEY = 'chancetek_chancellor_radio_history_v1';
+const STATION_HISTORY_PREFIX = 'chancetek_chancellor_station_history_v2_';
 
 // ── Recognized Neo Soul / R&B / Soul Artist Directory (Secondary Classifier) ─
 // Used ONLY when catalog genre/tag metadata is missing or inconsistent.
@@ -385,12 +391,55 @@ export function classifyTrackForNeoSoulRnbRadio(
 }
 
 /**
+ * Resolves a track's release year strictly from verified catalog metadata (track.releaseYear or
+ * its linked catalog Album record). Never guesses or fabricates missing years.
+ */
+export function resolveTrackReleaseYear(
+  track: Track,
+  albumYearById?: Map<string, number>
+): { releaseYear: number | null; yearVerified: boolean } {
+  const maxValidYear = new Date().getFullYear() + 1;
+  const parseYear = (val: unknown): number | null => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return null;
+    const rounded = Math.round(n);
+    if (rounded >= 1950 && rounded <= maxValidYear) return rounded;
+    return null;
+  };
+
+  const fromTrack = parseYear(track.releaseYear ?? (track as any).year);
+  if (fromTrack !== null) {
+    return { releaseYear: fromTrack, yearVerified: true };
+  }
+
+  if (track.albumId && albumYearById) {
+    const fromAlbum = parseYear(albumYearById.get(track.albumId));
+    if (fromAlbum !== null) {
+      return { releaseYear: fromAlbum, yearVerified: true };
+    }
+  }
+
+  return { releaseYear: null, yearVerified: false };
+}
+
+export function buildAlbumYearMap(albums: Album[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const album of albums || []) {
+    if (album?.id && Number.isFinite(Number(album.releaseYear))) {
+      map.set(album.id, Math.round(Number(album.releaseYear)));
+    }
+  }
+  return map;
+}
+
+/**
  * Discovers all eligible Neo Soul / R&B songs directly from the existing ChanceTEK One catalog.
  */
 export function discoverEligibleNeoSoulRnbTracks(
   catalogTracks: Track[],
   config?: Pick<AiRadioConfig, 'excludedTrackIds' | 'includedTrackIds'>,
-  resolveCover?: (track: Track) => string
+  resolveCover?: (track: Track) => string,
+  albumYearById?: Map<string, number>
 ): EligibleRadioTrack[] {
   const seen = new Set<string>();
   const eligible: EligibleRadioTrack[] = [];
@@ -398,6 +447,7 @@ export function discoverEligibleNeoSoulRnbTracks(
   for (const track of catalogTracks) {
     if (!track || !track.id || !track.title) continue;
     if (!track.audioUrl || track.audioUrl.trim().length === 0) continue;
+    if (track.audioStatus === 'needs_review') continue;
 
     // Deduplicate identical title+artist pairs so rotation never holds duplicates
     const dedupKey = `${track.title.toLowerCase().trim()}:::${(track.artistName || '').toLowerCase().trim()}`;
@@ -405,6 +455,8 @@ export function discoverEligibleNeoSoulRnbTracks(
 
     const classification = classifyTrackForNeoSoulRnbRadio(track, config);
     if (!classification.eligible || classification.formatTier === 'ineligible') continue;
+
+    const { releaseYear, yearVerified } = resolveTrackReleaseYear(track, albumYearById);
 
     seen.add(dedupKey);
     eligible.push({
@@ -415,6 +467,8 @@ export function discoverEligibleNeoSoulRnbTracks(
       genre: track.genre || classification.subgenre,
       subgenre: classification.subgenre,
       tags: Array.isArray((track as any).tags) ? (track as any).tags : [],
+      releaseYear,
+      yearVerified,
       duration: Number.isFinite(Number(track.duration)) && Number(track.duration) > 0 ? Number(track.duration) : 210,
       bpm: classification.estimatedBpm,
       energy: classification.energy,
@@ -430,6 +484,99 @@ export function discoverEligibleNeoSoulRnbTracks(
   return eligible;
 }
 
+/**
+ * Filters the discovered Neo Soul / R&B pool for a specific decade-based station while
+ * strictly respecting verified release years and suppressing temporarily failing tracks.
+ */
+export function filterTracksForStation(
+  allEligibleTracks: EligibleRadioTrack[],
+  stationId: RadioStationId,
+  suppressedOrDisabledIds?: Set<string>
+): EligibleRadioTrack[] {
+  const station = getRadioStationDefinition(stationId);
+  return allEligibleTracks.filter((track) => {
+    if (suppressedOrDisabledIds?.has(track.id)) return false;
+
+    if (station.requiresVerifiedYear) {
+      if (!track.yearVerified || track.releaseYear === null) return false;
+      if (station.yearMin !== null && track.releaseYear < station.yearMin) return false;
+      if (station.yearMax !== null && track.releaseYear > station.yearMax) return false;
+    }
+
+    return true;
+  });
+}
+
+export function computeStationPoolCounts(
+  allEligibleTracks: EligibleRadioTrack[],
+  suppressedOrDisabledIds?: Set<string>
+): Record<RadioStationId, number> {
+  const counts = {} as Record<RadioStationId, number>;
+  for (const station of RADIO_STATIONS) {
+    counts[station.id] = filterTracksForStation(
+      allEligibleTracks,
+      station.id,
+      suppressedOrDisabledIds
+    ).length;
+  }
+  return counts;
+}
+
+/**
+ * Dynamically formats the Station Welcome script using the ACTUAL selected track's title
+ * and artist — never announcing the illustrative example song unless it is truly playing.
+ */
+export function formatLiveWelcomeScript(params: {
+  template?: string;
+  upcomingTrack?: { title: string; artistName: string } | null;
+  station?: RadioStationDefinition;
+}): string {
+  const raw = (params.template || OFFICIAL_RADIO_IDENTITY.initialWelcomeScript).trim();
+  const track = params.upcomingTrack;
+  const station = params.station || getRadioStationDefinition('all-eras');
+
+  let result = raw;
+
+  // Replace explicit placeholders if administrator used them
+  if (track) {
+    result = result
+      .replace(/\{songTitle\}|\{title\}/gi, track.title)
+      .replace(/\{artistName\}|\{artist\}/gi, track.artistName)
+      .replace(/\{stationName\}/gi, station.name);
+
+    // Replace illustrative example song ("'Teenage Love Affair' by Alicia Keys") with actual track
+    const examplePattern = /['"\u2018\u2019\u201C\u201D]Teenage Love Affair['"\u2018\u2019\u201C\u201D]\s+by\s+Alicia Keys/gi;
+    if (examplePattern.test(result)) {
+      result = result.replace(examplePattern, `'${track.title}' by ${track.artistName}`);
+    } else if (
+      !result.toLowerCase().includes(track.title.toLowerCase()) &&
+      !raw.includes('{songTitle}') &&
+      !raw.includes('{title}')
+    ) {
+      result = `${result.replace(/\s+$/, '')} Let's ease into the vibe with '${track.title}' by ${track.artistName}.`;
+    }
+  } else {
+    // No track selected yet — strip illustrative example sentence cleanly
+    result = result
+      .replace(/\s*Let['’]s ease into the vibe with\s+['"\u2018\u2019\u201C\u201D]Teenage Love Affair['"\u2018\u2019\u201C\u201D]\s+by\s+Alicia Keys\.?/gi, '')
+      .replace(/\{songTitle\}|\{title\}|\{artistName\}|\{artist\}/gi, '')
+      .trim();
+  }
+
+  if (
+    station.id !== 'all-eras' &&
+    !result.toLowerCase().includes(station.shortName.toLowerCase()) &&
+    !result.toLowerCase().includes(station.decadeLabel.toLowerCase())
+  ) {
+    result = result.replace(
+      /Neo Soul and R&B/i,
+      `${station.shortName} Neo Soul and R&B`
+    );
+  }
+
+  return result.trim();
+}
+
 // ── Persistent Cross-Session Playback History ────────────────────────────────
 
 export interface RadioRotationHistory {
@@ -438,12 +585,14 @@ export interface RadioRotationHistory {
   recentCommercialIds: string[];
 }
 
-export function loadRadioRotationHistory(): RadioRotationHistory {
+export function loadStationRotationHistory(stationId: RadioStationId): RadioRotationHistory {
   if (typeof window === 'undefined') {
     return { recentTrackIds: [], recentArtists: [], recentCommercialIds: [] };
   }
   try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    const key =
+      stationId === 'all-eras' ? HISTORY_STORAGE_KEY : `${STATION_HISTORY_PREFIX}${stationId}`;
+    const raw = window.localStorage.getItem(key);
     if (!raw) return { recentTrackIds: [], recentArtists: [], recentCommercialIds: [] };
     const parsed = JSON.parse(raw);
     return {
@@ -458,11 +607,16 @@ export function loadRadioRotationHistory(): RadioRotationHistory {
   }
 }
 
-export function saveRadioRotationHistory(history: RadioRotationHistory): void {
+export function saveStationRotationHistory(
+  stationId: RadioStationId,
+  history: RadioRotationHistory
+): void {
   if (typeof window === 'undefined') return;
   try {
+    const key =
+      stationId === 'all-eras' ? HISTORY_STORAGE_KEY : `${STATION_HISTORY_PREFIX}${stationId}`;
     window.localStorage.setItem(
-      HISTORY_STORAGE_KEY,
+      key,
       JSON.stringify({
         recentTrackIds: history.recentTrackIds.slice(0, 40),
         recentArtists: history.recentArtists.slice(0, 20),
@@ -470,6 +624,14 @@ export function saveRadioRotationHistory(history: RadioRotationHistory): void {
       })
     );
   } catch { }
+}
+
+export function loadRadioRotationHistory(): RadioRotationHistory {
+  return loadStationRotationHistory('all-eras');
+}
+
+export function saveRadioRotationHistory(history: RadioRotationHistory): void {
+  saveStationRotationHistory('all-eras', history);
 }
 
 /**
@@ -484,12 +646,15 @@ export function selectNextChancellorTrack(params: {
   recentTrackIds: string[];
   recentArtists: string[];
   queuedIds?: Set<string>;
+  stationId?: RadioStationId;
   randomFn?: () => number;
 }): EligibleRadioTrack | null {
-  const { pool, previousTrack, recentTrackIds, recentArtists, queuedIds } = params;
+  const { pool, previousTrack, recentTrackIds, recentArtists, queuedIds, stationId } = params;
   const rand = params.randomFn || Math.random;
   if (pool.length === 0) return null;
   if (pool.length === 1) return pool[0];
+
+  const stationDef = getRadioStationDefinition(stationId || 'all-eras');
 
   const cooldownWindow = Math.min(Math.max(2, Math.floor(pool.length * 0.6)), 14);
   const recentSongSet = new Set(recentTrackIds.slice(0, cooldownWindow));
@@ -523,9 +688,10 @@ export function selectNextChancellorTrack(params: {
   const weights = candidates.map((track) => {
     let weight = 10;
 
-    // Bonus for core Neo Soul / Classic / Contemporary R&B authenticity
-    if (track.formatTier === 'neo-soul') weight += 4;
-    else if (track.formatTier === 'contemporary-rnb' || track.formatTier === 'classic-rnb') weight += 3;
+    // Bonus for core Neo Soul / Classic / Contemporary R&B authenticity (extra Neo Soul priority on 90s-2000s)
+    if (track.formatTier === 'neo-soul') weight += stationDef.prioritizeNeoSoul ? 6 : 3;
+    else if (track.formatTier === 'contemporary-rnb' || track.formatTier === 'classic-rnb') weight += 3.5;
+    else if (track.formatTier === 'soul') weight += stationDef.id === '70s-80s' ? 5 : 2.5;
 
     // Artist separation penalty if artist appeared in the last 3 songs
     const normArtist = track.artistName.toLowerCase();
@@ -572,6 +738,7 @@ export function buildChancellorQueue(params: {
   recentTrackIds: string[];
   recentArtists: string[];
   existingQueue?: EligibleRadioTrack[];
+  stationId?: RadioStationId;
   randomFn?: () => number;
 }): EligibleRadioTrack[] {
   const targetCount = Math.min(params.count ?? 6, Math.max(1, params.pool.length));
@@ -593,6 +760,7 @@ export function buildChancellorQueue(params: {
       recentTrackIds: rollingRecentIds,
       recentArtists: rollingRecentArtists,
       queuedIds,
+      stationId: params.stationId,
       randomFn: params.randomFn,
     });
     if (!next) break;
