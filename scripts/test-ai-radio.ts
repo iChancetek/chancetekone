@@ -42,6 +42,10 @@ import {
   buildRadioStationShareMetadata,
   RADIO_SHARE_COVER_PATH,
 } from '../src/lib/radio/radioShareMeta';
+import {
+  masterBroadcastWavBuffer,
+  measureWavLoudness,
+} from '../src/lib/radio/broadcastAudioMastering';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -323,6 +327,52 @@ check('Shared AI Radio enforces 3-song guest preview with DJ Chancellor signup a
   assert.ok(meta.canonicalUrl.includes('shared=1'));
   assert.ok(meta.canonicalUrl.includes('station=90s-2000s'));
   assert.ok(meta.metadataBadges.includes('3 Free Guest Songs'));
+});
+
+check('Server-side FM broadcast mastering lifts quiet OpenAI TTS WAV speech by >= +12 dB without clipping', () => {
+  const sampleRate = 24000;
+  const numSamples = sampleRate; // 1.0s synthetic quiet baritone voice wave (~ -24 dBFS RMS)
+  const dataBytes = numSamples * 2;
+  const quietWav = Buffer.alloc(44 + dataBytes);
+  quietWav.write('RIFF', 0, 4, 'ascii');
+  quietWav.writeUInt32LE(36 + dataBytes, 4);
+  quietWav.write('WAVE', 8, 4, 'ascii');
+  quietWav.write('fmt ', 12, 4, 'ascii');
+  quietWav.writeUInt32LE(16, 16);
+  quietWav.writeUInt16LE(1, 20);
+  quietWav.writeUInt16LE(1, 22);
+  quietWav.writeUInt32LE(sampleRate, 24);
+  quietWav.writeUInt32LE(sampleRate * 2, 28);
+  quietWav.writeUInt16LE(2, 32);
+  quietWav.writeUInt16LE(16, 34);
+  quietWav.write('data', 36, 4, 'ascii');
+  quietWav.writeUInt32LE(dataBytes, 40);
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const envelope = Math.sin(Math.PI * t);
+    const wave =
+      envelope *
+      0.085 *
+      (0.65 * Math.sin(2 * Math.PI * 165 * t) + 0.35 * Math.sin(2 * Math.PI * 1200 * t));
+    quietWav.writeInt16LE(Math.round(wave * 32767), 44 + i * 2);
+  }
+
+  const before = measureWavLoudness(quietWav);
+  const mastered = masterBroadcastWavBuffer(quietWav);
+  const after = measureWavLoudness(mastered);
+
+  assert.ok(before && after, 'Must parse before and after WAV loudness');
+  assert.ok(before.activeRmsDbfs < -20, `Input should be quiet (<-20 dBFS), got ${before.activeRmsDbfs}`);
+  assert.ok(
+    after.activeRmsDbfs >= -11,
+    `Mastered voice must reach FM broadcast loudness (>=-11 dBFS RMS), got ${after.activeRmsDbfs}`
+  );
+  assert.ok(
+    after.activeRmsDbfs - before.activeRmsDbfs >= 12,
+    `Expected >= +12 dB loudness gain, got +${(after.activeRmsDbfs - before.activeRmsDbfs).toFixed(2)} dB`
+  );
+  assert.ok(after.peakDbfs <= -0.3, `Soft-knee limiter must prevent digital clipping, peak=${after.peakDbfs}`);
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);

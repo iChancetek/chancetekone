@@ -607,7 +607,14 @@ export async function tracedOpenAIChatCompletion(
  */
 export async function tracedOpenAITts(
   openai: OpenAI,
-  params: { model: string; voice: any; input: string; instructions?: string; speed?: number },
+  params: {
+    model: string;
+    voice: any;
+    input: string;
+    instructions?: string;
+    speed?: number;
+    response_format?: string;
+  },
   ctx: {
     name: string;
     feature: string;

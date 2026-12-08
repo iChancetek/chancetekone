@@ -1009,9 +1009,9 @@ class ChancellorBroadcastEngine {
       clearTimeout(this.duckAnimTimer);
       this.duckAnimTimer = null;
     }
-    this.duckMultiplier = Math.max(0.08, Math.min(1, multiplier));
+    this.duckMultiplier = Math.max(0.04, Math.min(1, multiplier));
     if (this.webAudioActive && this.voicePocketEq && this.audioCtx) {
-      const pocketDb = this.duckMultiplier < 0.5 ? -7.5 : 0;
+      const pocketDb = this.duckMultiplier < 0.5 ? -10 : 0;
       const eqTau = this.duckMultiplier < 0.5 ? 0.08 : 0.25;
       this.voicePocketEq.gain.setTargetAtTime(pocketDb, this.audioCtx.currentTime, eqTau);
     }
@@ -1019,11 +1019,11 @@ class ChancellorBroadcastEngine {
   }
 
   /**
-   * Smoothly lowers the playing song underneath DJ Chancellor's announcement (down-ramp ~280ms)
+   * Smoothly lowers the playing song underneath DJ Chancellor's announcement (down-ramp ~240ms)
    * and smoothly swells the music right back up to 100% (~1000ms) once the announcement finishes!
    */
   private animateMusicDuckTo(target: number, durationMs = 950): void {
-    const clampedTarget = Math.max(0.08, Math.min(1, target));
+    const clampedTarget = Math.max(0.04, Math.min(1, target));
     if (this.duckAnimTimer) {
       clearTimeout(this.duckAnimTimer);
       this.duckAnimTimer = null;
@@ -1035,7 +1035,7 @@ class ChancellorBroadcastEngine {
       const tau = Math.max(0.04, durationMs / 3500);
       this.masterGain.gain.setTargetAtTime(effective, this.audioCtx.currentTime, tau);
       if (this.voicePocketEq) {
-        this.voicePocketEq.gain.setTargetAtTime(clampedTarget < 0.5 ? -7.5 : 0, this.audioCtx.currentTime, tau);
+        this.voicePocketEq.gain.setTargetAtTime(clampedTarget < 0.5 ? -10 : 0, this.audioCtx.currentTime, tau);
       }
       setChancellorVoiceVolume(this.volume, this.isMuted);
       return;
@@ -1240,7 +1240,7 @@ class ChancellorBroadcastEngine {
       `Hosted by Chancellor · Opening with "${openingTrack.title}" by ${openingTrack.artistName}`
     );
 
-    // Pre-buffer Song 1 immediately IN PARALLEL so Song 1 starts playing right underneath Welcome!
+    // Silently pre-buffer Song 1's URL in the background WITHOUT starting playback yet!
     const preloadedOpeningUrlPromise = this.resolvePlayableTrackUrl(openingTrack).then((url) => {
       if (this.decks && this.sessionToken === token && url) {
         const d = this.decks[this.activeDeckId];
@@ -1253,41 +1253,45 @@ class ChancellorBroadcastEngine {
     });
 
     if (this.config.welcomeEnabled && this.config.ttsEnabled) {
-      // Start Song 1 playing right away at lowered bed volume so DJ Chancellor's Welcome
-      // plays directly over the beginning of Song 1, then smoothly swell Song 1 back up to 100%!
-      this.setMusicDuck(0.09);
+      // STRICT DIRECTIVE: NO music plays at all during the very first opening station welcome!
+      // Keep both music decks completely silent until DJ Chancellor finishes the welcome announcement,
+      // then start Song 1 cleanly right after his last word!
+      if (this.decks) {
+        try {
+          this.decks.A.audio.pause();
+          this.decks.B.audio.pause();
+        } catch {}
+      }
+      this.setMusicDuck(1);
+      this.phase = 'welcome';
       this.chancellorSpeaking = true;
       this.chancellorSegmentLabel = `Chancellor — Station Welcome (${stationDef.shortName})`;
       this.lastAnnouncedTrackId = openingTrack.id;
       this.updateMediaSession(openingTrack);
-
-      const openingUrl = await preloadedOpeningUrlPromise;
-      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-
-      await this.playTrackOnActiveDeck(openingTrack, token, true, openingUrl, true);
-      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
-
-      this.phase = 'welcome';
-      this.chancellorSpeaking = true;
       this.emit();
 
-      await this.speakChancellorSegment(token, {
-        segmentType: 'station-welcome',
-        stationId: this.activeStationId,
-        upcomingTrack: {
-          title: openingTrack.title,
-          artistName: openingTrack.artistName,
-          albumTitle: openingTrack.albumTitle,
-          genre: openingTrack.subgenre,
+      await this.speakChancellorSegment(
+        token,
+        {
+          segmentType: 'station-welcome',
+          stationId: this.activeStationId,
+          upcomingTrack: {
+            title: openingTrack.title,
+            artistName: openingTrack.artistName,
+            albumTitle: openingTrack.albumTitle,
+            genre: openingTrack.subgenre,
+          },
         },
-      });
+        { nearEndLeadSec: 0 }
+      );
 
-      if (this.sessionToken === token && this.listenerPowerOn && this.config.stationEnabled) {
-        this.phase = 'playing';
-        this.chancellorSpeaking = false;
-        this.animateMusicDuckTo(1, 1050);
-        this.emit();
-      }
+      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+
+      this.chancellorSpeaking = false;
+      this.setMusicDuck(1);
+      const openingUrl = await preloadedOpeningUrlPromise;
+      if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+      await this.playTrackOnActiveDeck(openingTrack, token, false, openingUrl, false);
       return;
     }
 
@@ -2578,27 +2582,55 @@ class ChancellorBroadcastEngine {
         djStatus: 'speaking',
       };
 
-      // Smoothly lower the playing song while DJ Chancellor announces over the song intro (NEVER pause!)
-      this.animateMusicDuckTo(0.09, 280);
+      let pausedDeckForIosVoice: HTMLAudioElement | null = null;
+      if (this.iosNativeAudioMode && this.decks) {
+        // Apple iOS makes HTMLAudioElement.volume read-only (always 1.0!), so a playing song would
+        // blast at 100% over DJ Chancellor. Hold the active music deck cleanly for his brief 4s drop,
+        // then immediately resume it at full volume once he finishes!
+        const activeDeck = this.decks[this.activeDeckId];
+        if (activeDeck && !activeDeck.audio.paused) {
+          pausedDeckForIosVoice = activeDeck.audio;
+          try {
+            activeDeck.audio.pause();
+          } catch {}
+        }
+      } else {
+        // Desktop & Android: deeply duck the music bed (-26 dB + -10 dB vocal pocket EQ) so
+        // Chancellor's broadcast-mastered voice is unmistakable and crystal clear!
+        this.animateMusicDuckTo(0.05, 220);
+      }
       this.emit();
 
-      const playback = await playChancellorAudioOrFallback({
-        audioUrl: body?.audioUrl || null,
-        script: this.chancellorScript,
-        volume: this.volume,
-        isMuted: this.isMuted,
-        speed: this.config.chancellorVoiceSpeed,
-        allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
-        nearEndLeadSec: 0,
-      });
+      try {
+        const playback = await playChancellorAudioOrFallback({
+          audioUrl: body?.audioUrl || null,
+          script: this.chancellorScript,
+          volume: this.volume,
+          isMuted: this.isMuted,
+          speed: this.config.chancellorVoiceSpeed,
+          allowBrowserFallback: Boolean(this.config.allowBrowserVoiceFallback),
+          nearEndLeadSec: 0,
+        });
 
-      if (this.sessionToken === token && playback.played) {
-        this.ttsMetrics = {
-          ...this.ttsMetrics,
-          announcementsPlayed: this.ttsMetrics.announcementsPlayed + 1,
-          lastSuccessAt: new Date().toISOString(),
-          serviceStatus: playback.mode === 'openai-tts' ? 'ready' : 'fallback',
-        };
+        if (this.sessionToken === token && playback.played) {
+          this.ttsMetrics = {
+            ...this.ttsMetrics,
+            announcementsPlayed: this.ttsMetrics.announcementsPlayed + 1,
+            lastSuccessAt: new Date().toISOString(),
+            serviceStatus: playback.mode === 'openai-tts' ? 'ready' : 'fallback',
+          };
+        }
+      } finally {
+        if (
+          pausedDeckForIosVoice &&
+          this.sessionToken === token &&
+          this.listenerPowerOn &&
+          this.phase === 'playing'
+        ) {
+          try {
+            void pausedDeckForIosVoice.play().catch(() => {});
+          } catch {}
+        }
       }
     } finally {
       if (this.sessionToken === token && this.phase !== 'commercial-break' && this.phase !== 'guest-gate') {
@@ -2773,9 +2805,9 @@ class ChancellorBroadcastEngine {
     }
     this.emit();
 
-    // Seamlessly start blending Song 4 underneath Chancellor's final word — softly ducked so
-    // Song 4 NEVER drowns out Chancellor's closing announcement!
-    const breakNearEndLead = this.iosNativeAudioMode ? 0.25 : 0.9;
+    // Let DJ Chancellor finish his entire commercial announcement completely clearly before Song 4 drops in
+    // (0s lead guarantees Song 4 NEVER competes with his closing words on iOS, Android, or Desktop!)
+    const breakNearEndLead = 0;
     let nextSongStarted = false;
     const launchNextSongSmoothly = () => {
       if (nextSongStarted || !upcomingTrack || this.sessionToken !== token || !this.listenerPowerOn) return;

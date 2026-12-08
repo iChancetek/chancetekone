@@ -15,6 +15,7 @@ import {
   VerifiedWeatherReport,
 } from '@/types/aiRadio';
 import { formatLiveWelcomeScript } from '@/lib/radio/chancellorCatalogIntelligence';
+import { masterBroadcastWavBuffer } from '@/lib/radio/broadcastAudioMastering';
 import { GUEST_RADIO_SIGNUP_ANNOUNCEMENT } from '@/lib/auth/guestPreviewGate';
 import {
   emitWyresTraceAsync,
@@ -328,7 +329,7 @@ async function synthesizeChancellorVoice(
 
   const cacheKey = crypto
     .createHash('sha1')
-    .update(`v5-fast-upbeat|${preferFastSteerableTts ? 'tts' : AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
+    .update(`v6-broadcast-wav|${preferFastSteerableTts ? 'tts' : AI_CONFIG.studioAudioModel}|${voice}|${speed}|${cleanInput}`)
     .digest('hex');
 
   if (!regenerate) {
@@ -379,12 +380,13 @@ async function synthesizeChancellorVoice(
   ): Promise<{ audioUrl: string; modelUsed: string } | null> => {
     for (const attempt of attempts) {
       try {
-        const buffer = await tracedOpenAITts(
+        const rawBuffer = await tracedOpenAITts(
           openai,
           {
             model: attempt.model,
             voice: attempt.voice,
             input: cleanInput,
+            response_format: 'wav',
             ...(attempt.instructions ? { instructions: attempt.instructions } : {}),
             ...(attempt.speed ? { speed: attempt.speed } : {}),
           },
@@ -393,14 +395,17 @@ async function synthesizeChancellorVoice(
             feature: 'chancetek-ai-internet-radio',
             traceId,
             parentRunId,
-            tags: ['ai-radio', 'chancellor', attempt.model, attempt.voice, segmentType],
-            metadata: { voice: attempt.voice, speed: attempt.speed, apiKeySource, segmentType },
+            tags: ['ai-radio', 'chancellor', attempt.model, attempt.voice, segmentType, 'broadcast-wav'],
+            metadata: { voice: attempt.voice, speed: attempt.speed, apiKeySource, segmentType, format: 'wav' },
           },
           { timeout: attempt.timeoutMs, maxRetries: 0 }
         );
 
-        if (buffer && buffer.length > 200) {
-          const audioUrl = `data:audio/mpeg;base64,${buffer.toString('base64')}`;
+        if (rawBuffer && rawBuffer.length > 200) {
+          const isWav = rawBuffer.length >= 44 && rawBuffer.toString('ascii', 0, 4) === 'RIFF';
+          const mastered = isWav ? masterBroadcastWavBuffer(rawBuffer) : rawBuffer;
+          const mime = isWav ? 'audio/wav' : 'audio/mpeg';
+          const audioUrl = `data:${mime};base64,${mastered.toString('base64')}`;
           storeInCache(audioUrl, attempt.model);
           return { audioUrl, modelUsed: attempt.model };
         }
@@ -437,7 +442,7 @@ async function synthesizeChancellorVoice(
           {
             model: audioModel,
             modalities: ['text', 'audio'],
-            audio: { voice, format: 'mp3' },
+            audio: { voice, format: 'wav' },
             messages: [
               {
                 role: 'system',
@@ -463,7 +468,11 @@ async function synthesizeChancellorVoice(
 
         const base64Audio: string | undefined = completion?.choices?.[0]?.message?.audio?.data;
         if (base64Audio && base64Audio.length > 200) {
-          const audioUrl = `data:audio/mpeg;base64,${base64Audio}`;
+          const rawBuf = Buffer.from(base64Audio, 'base64');
+          const isWav = rawBuf.length >= 44 && rawBuf.toString('ascii', 0, 4) === 'RIFF';
+          const mastered = isWav ? masterBroadcastWavBuffer(rawBuf) : rawBuf;
+          const mime = isWav ? 'audio/wav' : 'audio/mpeg';
+          const audioUrl = `data:${mime};base64,${mastered.toString('base64')}`;
           storeInCache(audioUrl, audioModel);
           return { audioUrl, modelUsed: audioModel };
         }

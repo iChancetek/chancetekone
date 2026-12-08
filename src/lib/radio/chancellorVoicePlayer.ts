@@ -15,6 +15,7 @@
  */
 
 import { toCorsSafeDJAudioUrl } from '@/lib/djchancemix/audioSourceProvider';
+import { masterBroadcastFloatSamples } from '@/lib/radio/broadcastAudioMastering';
 
 // 44-byte minimal silent WAV used solely to unlock HTMLAudioElement inside a click/tap gesture
 const SILENT_WAV_DATA_URI =
@@ -58,31 +59,31 @@ function ensureDesktopVoiceMasteringBus(el: HTMLAudioElement, volume: number, is
 
       const highpass = voiceAudioCtx.createBiquadFilter();
       highpass.type = 'highpass';
-      highpass.frequency.value = 75;
+      highpass.frequency.value = 80;
 
-      // Subtle warm FM studio vocal presence boost so Chancellor cuts cleanly over music beds
+      // Crisp FM broadcast vocal presence boost so Chancellor is unmistakable on every speaker
       const presence = voiceAudioCtx.createBiquadFilter();
       presence.type = 'peaking';
-      presence.frequency.value = 2650;
-      presence.Q.value = 1.0;
-      presence.gain.value = 3.0;
+      presence.frequency.value = 2800;
+      presence.Q.value = 0.9;
+      presence.gain.value = 2.5;
 
       voiceGainNode = voiceAudioCtx.createGain();
 
-      // Smooth broadcast leveling compressor prevents clipping while keeping Chancellor loud & rich
-      const compressor = voiceAudioCtx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
-      compressor.knee.value = 10;
-      compressor.ratio.value = 4.5;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.12;
+      // Transparent ceiling brickwall safety limiter ONLY (-1.2 dB) — NEVER squashes broadcast loudness back down!
+      const safetyLimiter = voiceAudioCtx.createDynamicsCompressor();
+      safetyLimiter.threshold.value = -1.2;
+      safetyLimiter.knee.value = 3;
+      safetyLimiter.ratio.value = 16;
+      safetyLimiter.attack.value = 0.002;
+      safetyLimiter.release.value = 0.06;
 
       voiceSourceNode = voiceAudioCtx.createMediaElementSource(el);
       voiceSourceNode.connect(highpass);
       highpass.connect(presence);
       presence.connect(voiceGainNode);
-      voiceGainNode.connect(compressor);
-      compressor.connect(voiceAudioCtx.destination);
+      voiceGainNode.connect(safetyLimiter);
+      safetyLimiter.connect(voiceAudioCtx.destination);
       voiceWebAudioActive = true;
     }
 
@@ -91,9 +92,9 @@ function ensureDesktopVoiceMasteringBus(el: HTMLAudioElement, volume: number, is
     }
 
     if (voiceGainNode && voiceAudioCtx) {
-      // +6.8 dB broadcast makeup gain (2.2x) compensates for OpenAI TTS (-20 LUFS) vs mastered R&B (-9 LUFS)
-      const targetGain = isMuted ? 0 : Math.min(2.4, Math.max(0.25, volume) * 2.2);
-      voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.025);
+      // Generous broadcast vocal gain (+3.2 dB over user slider; server WAV is already mastered to -9 dBFS RMS!)
+      const targetGain = isMuted ? 0 : Math.min(1.85, Math.max(0.45, volume) * 1.45);
+      voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.02);
     }
     el.volume = 1;
   } catch {
@@ -249,14 +250,14 @@ export function stopChancellorVoice(): void {
 
 export function setChancellorVoiceVolume(volume: number, isMuted = false): void {
   if (voiceWebAudioActive && voiceGainNode && voiceAudioCtx) {
-    const targetGain = isMuted ? 0 : Math.min(2.4, Math.max(0.25, volume) * 2.2);
-    voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.03);
+    const targetGain = isMuted ? 0 : Math.min(1.85, Math.max(0.45, volume) * 1.45);
+    voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.025);
     if (sharedVoiceAudio) sharedVoiceAudio.volume = 1;
     return;
   }
   if (sharedVoiceAudio) {
     // Full broadcast vocal headroom on mobile native audio mode
-    const mobileVol = isMuted ? 0 : Math.min(1, Math.max(volume * 1.25, volume > 0 ? 1.0 : 0));
+    const mobileVol = isMuted ? 0 : volume > 0 ? 1.0 : 0;
     sharedVoiceAudio.volume = mobileVol;
   }
 }
@@ -342,15 +343,20 @@ function encodeMonoWavBlob(samples: Float32Array, sampleRate: number): Blob {
 }
 
 /**
- * Offline FM broadcast vocal mastering for Mobile/iOS native <audio> playback:
- * Boosts OpenAI TTS (-20 LUFS) by +8.3 dB with a +3.5 dB @ 2.65 kHz presence lift and soft
- * brickwall leveling compressor inside OfflineAudioContext (~25ms, NEVER touches live AudioContext
- * so iOS/Android background screen-switching remains 100% bulletproof!).
+ * Universal fallback client-side FM broadcast loudness mastering for any unmastered MP3/data URI
+ * (server-generated WAV announcements are ALREADY mastered to -9 dBFS RMS on the server, so this
+ * only runs for fallback MP3 streams or custom uploaded commercial spots).
+ * Uses safe WebKit-compatible AudioContext decoding (never OfflineAudioContext(1,1,24000)) +
+ * our exact pure-JS RMS loudness + soft-knee limiter DSP!
  */
-async function buildBroadcastBoostedMobileBlobUrl(rawSrc: string): Promise<string | null> {
-  if (typeof window === 'undefined' || !isMobileOrPwaVoiceEnv()) return null;
+async function buildBroadcastBoostedBlobUrl(rawSrc: string): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  // Already broadcast-mastered WAV from our server -> skip redundant re-processing (0ms!)
+  if (rawSrc.startsWith('data:audio/wav')) return null;
+
   const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
-  if (!OfflineCtx) return null;
+  const LiveAudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+  if (!OfflineCtx && !LiveAudioCtx) return null;
 
   try {
     let arrayBuf: ArrayBuffer;
@@ -363,49 +369,55 @@ async function buildBroadcastBoostedMobileBlobUrl(rawSrc: string): Promise<strin
       arrayBuf = bytes.buffer;
     } else if (rawSrc.startsWith('blob:')) {
       const res = await fetch(rawSrc);
-      arrayBuf = await res.arrayBuffer();
+      const blob = await res.blob();
+      if (blob.type === 'audio/wav') return null; // Already server-mastered WAV!
+      arrayBuf = await blob.arrayBuffer();
     } else {
       return null;
     }
 
-    const decodeCtx = new OfflineCtx(1, 1, 24000);
-    const decoded: AudioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+    // Use a valid 4096-frame OfflineAudioContext (Safari rejects length=1!) with LiveAudioCtx fallback
+    const decodeAudio = async (buf: ArrayBuffer): Promise<AudioBuffer | null> => {
+      if (OfflineCtx) {
+        try {
+          const ctx = new OfflineCtx(1, 4096, 24000);
+          return await new Promise<AudioBuffer>((resolve, reject) => {
+            const p = ctx.decodeAudioData(buf.slice(0), resolve, reject);
+            if (p && typeof p.then === 'function') p.then(resolve, reject);
+          });
+        } catch {
+          // Fall through to LiveAudioCtx decoder
+        }
+      }
+      if (LiveAudioCtx) {
+        const tmp = new LiveAudioCtx();
+        try {
+          return await new Promise<AudioBuffer>((resolve, reject) => {
+            const p = tmp.decodeAudioData(buf.slice(0), resolve, reject);
+            if (p && typeof p.then === 'function') p.then(resolve, reject);
+          });
+        } finally {
+          void tmp.close().catch(() => {});
+        }
+      }
+      return null;
+    };
+
+    const decoded = await decodeAudio(arrayBuf);
     if (!decoded || decoded.length < 100) return null;
 
-    const renderCtx = new OfflineCtx(1, decoded.length, decoded.sampleRate);
-    const src = renderCtx.createBufferSource();
-    src.buffer = decoded;
+    // Mix down to mono Float32Array and run identical broadcast RMS loudness + soft-knee limiter DSP
+    const ch0 = decoded.getChannelData(0);
+    const mono = new Float32Array(decoded.length);
+    if (decoded.numberOfChannels > 1) {
+      const ch1 = decoded.getChannelData(1);
+      for (let i = 0; i < decoded.length; i++) mono[i] = (ch0[i] + ch1[i]) * 0.5;
+    } else {
+      mono.set(ch0);
+    }
 
-    const highpass = renderCtx.createBiquadFilter();
-    highpass.type = 'highpass';
-    highpass.frequency.value = 80;
-
-    const presence = renderCtx.createBiquadFilter();
-    presence.type = 'peaking';
-    presence.frequency.value = 2650;
-    presence.Q.value = 1.0;
-    presence.gain.value = 3.5;
-
-    const boost = renderCtx.createGain();
-    boost.gain.value = 2.6;
-
-    const limiter = renderCtx.createDynamicsCompressor();
-    limiter.threshold.value = -10;
-    limiter.knee.value = 6;
-    limiter.ratio.value = 8;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.08;
-
-    src.connect(highpass);
-    highpass.connect(presence);
-    presence.connect(boost);
-    boost.connect(limiter);
-    limiter.connect(renderCtx.destination);
-    src.start(0);
-
-    const rendered: AudioBuffer = await renderCtx.startRendering();
-    const channelData = rendered.getChannelData(0);
-    const wavBlob = encodeMonoWavBlob(channelData, rendered.sampleRate);
+    masterBroadcastFloatSamples(mono, decoded.sampleRate);
+    const wavBlob = encodeMonoWavBlob(mono, decoded.sampleRate);
     return URL.createObjectURL(wavBlob);
   } catch {
     return null;
@@ -642,11 +654,12 @@ export async function playChancellorAudioOrFallback(params: {
       const isDataUri = rawUrl.startsWith('data:audio/');
       const isPredecodedBlob = rawUrl.startsWith('blob:');
 
-      // On mobile/iOS native audio mode, apply fast offline FM broadcast loudness mastering (+8.3 dB)
-      // so Chancellor cuts boldly and clearly right over the beginning of playing songs!
-      if ((isDataUri || isPredecodedBlob) && isMobileOrPwaVoiceEnv()) {
+      // For any unmastered MP3 voice clip (fallback MP3 / custom uploaded spot), run fast offline
+      // FM broadcast loudness mastering on ALL platforms. Server-mastered WAV clips skip straight
+      // to zero-latency Blob URL decoding!
+      if ((isDataUri && !rawUrl.startsWith('data:audio/wav')) || isPredecodedBlob) {
         const boostedUrl = await Promise.race([
-          buildBroadcastBoostedMobileBlobUrl(rawUrl),
+          buildBroadcastBoostedBlobUrl(rawUrl),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
         ]);
         if (boostedUrl) {
