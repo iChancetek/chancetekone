@@ -95,6 +95,9 @@ interface PlayerContextType {
   playPrev: () => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  clearQueue: () => void;
+  setRepeatModeDirect: (mode: RepeatMode) => void;
+  setShuffledDirect: (enabled: boolean) => void;
   openFullScreen: () => void;
   closeFullScreen: () => void;
   toggleLikeTrack: (trackId: string) => void;
@@ -1953,8 +1956,35 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const removeFromQueue = (index: number) => {
-    setQueue((prev) => prev.filter((_, i) => i !== index));
+    setQueue((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      queueRef.current = next;
+      return next;
+    });
   };
+
+  const clearQueue = useCallback(() => {
+    setQueue([]);
+    queueRef.current = [];
+  }, []);
+
+  const setRepeatModeDirect = useCallback((mode: RepeatMode) => {
+    setRepeatMode(mode);
+  }, []);
+
+  const setShuffledDirect = useCallback((enabled: boolean) => {
+    setIsShuffled(enabled);
+    isShuffledRef.current = enabled;
+    if (enabled) {
+      const currId = currentTrackRef.current?.id;
+      const liveQ = queueRef.current;
+      if (liveQ && liveQ.length > 1) {
+        const randomized = shuffleArray(liveQ.filter((t) => t.id !== currId));
+        setQueue(randomized);
+        queueRef.current = randomized;
+      }
+    }
+  }, []);
 
   const openFullScreen = () => setIsFullScreenOpen(true);
   const closeFullScreen = () => setIsFullScreenOpen(false);
@@ -2039,6 +2069,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         playPrev,
         addToQueue,
         removeFromQueue,
+        clearQueue,
+        setRepeatModeDirect,
+        setShuffledDirect,
         openFullScreen,
         closeFullScreen,
         toggleLikeTrack,

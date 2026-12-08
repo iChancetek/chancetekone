@@ -42,6 +42,7 @@ const UnplayableAudioSection = dynamic(() => import('@/components/admin/sections
 const CommentsModerationSection = dynamic(() => import('@/components/admin/sections/CommentsModerationSection').then((m) => m.CommentsModerationSection));
 const StrideIqIntegrationCard = dynamic(() => import('@/components/admin/StrideIqIntegrationCard').then((m) => m.StrideIqIntegrationCard));
 const ApiUsageMonitorSection = dynamic(() => import('@/components/admin/ApiUsageMonitorSection').then((m) => m.ApiUsageMonitorSection));
+const VoiceCopilotMonitorSection = dynamic(() => import('@/components/admin/sections/VoiceCopilotMonitorSection').then((m) => m.VoiceCopilotMonitorSection));
 const MusicDownloadExporterSection = dynamic(() => import('@/components/admin/sections/MusicDownloadExporterSection').then((m) => m.MusicDownloadExporterSection));
 const ReplicationStatusCard = dynamic(() => import('@/components/admin/ReplicationStatusCard').then((m) => m.ReplicationStatusCard));
 import { MusicRecoveryService } from '@/lib/music/MusicRecoveryService';
@@ -106,6 +107,7 @@ type AdminTab =
   | 'replication'
   | 'partner-api'
   | 'api-usage'
+  | 'voice-copilot'
   | 'comments'
   | 'duplicates'
   | 'unplayable-music'
@@ -206,6 +208,12 @@ export default function AdminPage() {
         tabParam === 'telemetry'
       ) {
         setActiveTab('api-usage');
+      } else if (
+        tabParam === 'voice-copilot' ||
+        tabParam === 'copilot' ||
+        tabParam === 'voice-ai'
+      ) {
+        setActiveTab('voice-copilot');
       }
     } catch {}
 
@@ -989,6 +997,15 @@ export default function AdminPage() {
               accent: 'neon' as const,
             },
             {
+              id: 'voice-copilot' as const,
+              label: 'AI Voice Copilot Telemetry',
+              displayLabel: 'Voice Copilot AI',
+              icon: Sparkles,
+              category: 'governance' as const,
+              description: 'STT, Agentic Loop, Tool Execution, Latency & OpenAI Cost Monitoring',
+              accent: 'neon' as const,
+            },
+            {
               id: 'radio' as const,
               label: 'Radio Stations',
               icon: Radio,
@@ -1117,6 +1134,7 @@ export default function AdminPage() {
                 { id: 'settings', label: 'RBAC & Settings' },
                 { id: 'partner-api', label: 'Developer & Partner API Console (Famio.us & StrideIQ.fit)' },
                 { id: 'api-usage', label: 'API Management' },
+                { id: 'voice-copilot', label: 'AI Voice Copilot Telemetry' },
                 { id: 'radio', label: 'Radio Stations' },
               ].find((t) => t.id === activeTab)?.label || 'Overview'}
             </span>
@@ -1288,6 +1306,8 @@ export default function AdminPage() {
             <StrideIqIntegrationCard hideUsageMonitor />
           </div>
         )}
+
+        {activeTab === 'voice-copilot' && <VoiceCopilotMonitorSection />}
 
         {activeTab === 'radio' && <RadioManagementSection />}
       </div>

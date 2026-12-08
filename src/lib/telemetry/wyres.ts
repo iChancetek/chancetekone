@@ -707,7 +707,7 @@ export async function tracedOpenAITts(
  */
 export async function tracedOpenAIWhisper(
   openai: OpenAI,
-  params: { file: File; model: string; language?: string },
+  params: { file: File; model: string; language?: string; prompt?: string },
   ctx: {
     name: string;
     feature: string;
@@ -731,6 +731,7 @@ export async function tracedOpenAIWhisper(
       file: params.file,
       model: params.model,
       ...(params.language ? { language: params.language } : {}),
+      ...(params.prompt ? { prompt: params.prompt } : {}),
     });
     const endedMs = Date.now();
     const estimatedCost = estimateWyresCost({

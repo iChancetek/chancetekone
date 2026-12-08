@@ -4,6 +4,7 @@ import { AuthProvider } from '@/lib/auth/AuthContext';
 import { PlayerProvider } from '@/lib/player/PlayerContext';
 import { CartProvider } from '@/lib/commerce/CartContext';
 import { AIProvider } from '@/lib/ai/AIContext';
+import { VoiceCopilotProvider } from '@/lib/voiceCopilot/VoiceCopilotContext';
 import { PWAProvider } from '@/lib/pwa/PWAContext';
 import { ThemeProvider } from '@/lib/theme/ThemeContext';
 import { AppShellClient } from './AppShellClient';
@@ -106,7 +107,9 @@ export default function RootLayout({
               <PlayerProvider>
                 <CartProvider>
                   <AIProvider>
-                    <AppShellClient>{children}</AppShellClient>
+                    <VoiceCopilotProvider>
+                      <AppShellClient>{children}</AppShellClient>
+                    </VoiceCopilotProvider>
                   </AIProvider>
                 </CartProvider>
               </PlayerProvider>

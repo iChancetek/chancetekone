@@ -24,6 +24,10 @@ const BreakBeatsAssistant = dynamic(
   () => import('@/components/ai/BreakBeatsAssistant').then((m) => m.BreakBeatsAssistant),
   { ssr: false }
 );
+const VoiceCopilotDrawer = dynamic(
+  () => import('@/components/voice-copilot/VoiceCopilotDrawer').then((m) => m.VoiceCopilotDrawer),
+  { ssr: false }
+);
 const CartDrawer = dynamic(
   () => import('@/components/commerce/CartDrawer').then((m) => m.CartDrawer),
   { ssr: false }
@@ -142,6 +146,9 @@ const AppShellInner: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       {/* Floating ChanceTEK One AI Assistant */}
       <BreakBeatsAssistant isOpen={isAIOpen} onClose={closeAI} />
+
+      {/* ChanceTEK One Autonomous AI Voice Copilot Drawer */}
+      <VoiceCopilotDrawer />
 
       {/* Merchandise Cart Drawer */}
       <CartDrawer />

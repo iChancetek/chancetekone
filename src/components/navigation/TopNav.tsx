@@ -23,6 +23,7 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import { usePWA } from '@/lib/pwa/PWAContext';
 import { useSidebar } from '@/lib/navigation/SidebarContext';
 import { useTheme } from '@/lib/theme/ThemeContext';
+import { useVoiceCopilot } from '@/lib/voiceCopilot/VoiceCopilotContext';
 import { AuthModal } from '@/components/auth/AuthModal';
 import { GlobalVoiceSearchModal } from '@/components/navigation/GlobalVoiceSearchModal';
 import { AccessibilityButton } from '@/components/accessibility/AccessibilityButton';
@@ -40,6 +41,7 @@ export const TopNav: React.FC<{ onOpenAI?: () => void }> = ({ onOpenAI }) => {
   const { isInstallable, installPWA } = usePWA();
   const { isCollapsed, toggleSidebar, toggleMobileSidebar } = useSidebar();
   const { isLight, toggleTheme } = useTheme();
+  const { openDrawer: openVoiceCopilot, isRecording: isCopilotListening } = useVoiceCopilot();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const handleGoBack = () => {
@@ -146,9 +148,14 @@ export const TopNav: React.FC<{ onOpenAI?: () => void }> = ({ onOpenAI }) => {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setIsVoiceSearchOpen(true)}
-                  title="Whisper Voice Search & Agent Commands"
-                  className="absolute right-1.5 sm:right-2 p-1.5 rounded-full bg-white/[0.05] hover:bg-brand-purple/40 text-brand-gold hover:text-white transition-all cursor-pointer"
+                  onClick={() => openVoiceCopilot(false)}
+                  title="Open ChanceTEK One AI Voice Copilot"
+                  aria-label="Open ChanceTEK One AI Voice Copilot"
+                  className={`absolute right-1.5 sm:right-2 p-1.5 rounded-full transition-all cursor-pointer ${
+                    isCopilotListening
+                      ? 'bg-fuchsia-500 text-white animate-pulse shadow-[0_0_15px_rgba(232,121,249,0.75)]'
+                      : 'bg-cyan-500/15 hover:bg-violet-500/40 text-cyan-300 hover:text-white border border-cyan-400/25'
+                  }`}
                 >
                   <Mic className="w-4 h-4" />
                 </button>
@@ -204,6 +211,18 @@ export const TopNav: React.FC<{ onOpenAI?: () => void }> = ({ onOpenAI }) => {
           <div className="hidden sm:flex">
             <AccessibilityButton variant="nav" />
           </div>
+
+          {/* ChanceTEK One AI Voice Copilot Quick Launch */}
+          <button
+            type="button"
+            onClick={() => openVoiceCopilot(false)}
+            className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-full bg-gradient-to-r from-cyan-500/20 via-violet-500/25 to-fuchsia-500/25 hover:from-cyan-500/35 hover:to-fuchsia-500/40 text-cyan-200 hover:text-white text-xs font-bold border border-cyan-400/35 hover:border-fuchsia-400/60 shadow-[0_4px_18px_rgba(56,189,248,0.22)] transition-all hover:scale-105 cursor-pointer shrink-0"
+            title="Launch ChanceTEK One AI Voice Copilot"
+            aria-label="Launch ChanceTEK One AI Voice Copilot"
+          >
+            <Mic className={`w-3.5 h-3.5 text-cyan-300 ${isCopilotListening ? 'animate-pulse text-fuchsia-300' : ''}`} />
+            <span className="hidden xl:inline">Voice Copilot</span>
+          </button>
 
           {/* ChanceTEK One AI Assistant Button (available in MobileNav bottom bar on vertical phones) */}
           <button

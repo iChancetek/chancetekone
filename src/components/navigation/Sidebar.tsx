@@ -73,6 +73,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Brands & Collections', href: '/merch', icon: ShoppingBag, badge: 'By Members' },
   { label: 'The Fam... Famio', href: 'https://famio.us', icon: Share2, isExternal: true, badge: 'Social Media' },
   { label: 'AI Internet Radio', href: '/radio', icon: Radio, badge: 'LIVE' },
+  { label: 'AI Voice Copilot', href: '/copilot', icon: Sparkles, badge: 'VOICE' },
 ];
 
 const LIBRARY_ITEMS = [
