@@ -22,6 +22,7 @@ const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 let sharedVoiceAudio: HTMLAudioElement | null = null;
+let activeVoiceAudioEl: HTMLAudioElement | null = null;
 let activeBlobUrl: string | null = null;
 let activePlaybackToken = 0;
 let activeCancelResolver: (() => void) | null = null;
@@ -197,14 +198,15 @@ export function unlockChancellorAudioInGesture(): void {
  * Called by visibilitychange / pageshow / pagehide background continuity guard.
  */
 export function keepChancellorVoiceAliveInBackground(): void {
-  if (!voicePlayingActive || voiceUserPaused || !sharedVoiceAudio) return;
+  const el = activeVoiceAudioEl || sharedVoiceAudio;
+  if (!voicePlayingActive || voiceUserPaused || !el) return;
   if (
-    sharedVoiceAudio.paused &&
-    !sharedVoiceAudio.ended &&
-    sharedVoiceAudio.src &&
-    sharedVoiceAudio.src !== SILENT_WAV_DATA_URI
+    el.paused &&
+    !el.ended &&
+    el.src &&
+    el.src !== SILENT_WAV_DATA_URI
   ) {
-    void sharedVoiceAudio.play().catch(() => {});
+    void el.play().catch(() => {});
   }
 }
 
@@ -227,12 +229,16 @@ export function stopChancellorVoice(): void {
   voiceUserPaused = false;
   const cancelPending = activeCancelResolver;
   activeCancelResolver = null;
-  if (sharedVoiceAudio) {
-    sharedVoiceAudio.onended = null;
-    sharedVoiceAudio.onerror = null;
-    sharedVoiceAudio.ontimeupdate = null;
+  const targetEls = new Set<HTMLAudioElement>();
+  if (sharedVoiceAudio) targetEls.add(sharedVoiceAudio);
+  if (activeVoiceAudioEl) targetEls.add(activeVoiceAudioEl);
+  activeVoiceAudioEl = null;
+  for (const el of targetEls) {
+    el.onended = null;
+    el.onerror = null;
+    el.ontimeupdate = null;
     try {
-      sharedVoiceAudio.pause();
+      el.pause();
     } catch { }
   }
   releaseActiveBlobUrl();
@@ -249,23 +255,25 @@ export function stopChancellorVoice(): void {
 }
 
 export function setChancellorVoiceVolume(volume: number, isMuted = false): void {
-  if (voiceWebAudioActive && voiceGainNode && voiceAudioCtx) {
+  if (voiceWebAudioActive && voiceGainNode && voiceAudioCtx && (!activeVoiceAudioEl || activeVoiceAudioEl === sharedVoiceAudio)) {
     const targetGain = isMuted ? 0 : Math.min(1.85, Math.max(0.45, volume) * 1.45);
     voiceGainNode.gain.setTargetAtTime(targetGain, voiceAudioCtx.currentTime, 0.025);
     if (sharedVoiceAudio) sharedVoiceAudio.volume = 1;
     return;
   }
-  if (sharedVoiceAudio) {
+  const el = activeVoiceAudioEl || sharedVoiceAudio;
+  if (el) {
     // Full broadcast vocal headroom on mobile native audio mode
     const mobileVol = isMuted ? 0 : volume > 0 ? 1.0 : 0;
-    sharedVoiceAudio.volume = mobileVol;
+    el.volume = mobileVol;
   }
 }
 
 export function pauseChancellorVoice(): void {
   voiceUserPaused = true;
+  const el = activeVoiceAudioEl || sharedVoiceAudio;
   try {
-    sharedVoiceAudio?.pause();
+    el?.pause();
   } catch { }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -276,9 +284,10 @@ export function pauseChancellorVoice(): void {
 
 export function resumeChancellorVoice(): void {
   voiceUserPaused = false;
+  const el = activeVoiceAudioEl || sharedVoiceAudio;
   try {
-    if (sharedVoiceAudio && sharedVoiceAudio.src && sharedVoiceAudio.src !== SILENT_WAV_DATA_URI) {
-      void sharedVoiceAudio.play().catch(() => {});
+    if (el && el.src && el.src !== SILENT_WAV_DATA_URI) {
+      void el.play().catch(() => {});
     }
   } catch { }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -528,7 +537,15 @@ export async function playChancellorAudioOrFallback(params: {
   /** Lead time before clip ends to notify engine for zero-gap music blend (default: 1.2s) */
   nearEndLeadSec?: number;
   onNearEnd?: () => void;
-  /** Optional already-unlocked audio element (e.g. standby deck on iOS/Android background) */
+  /**
+   * Primary already-active OS audio element (used FIRST on Mobile iOS/Android so background
+   * announcements swap `.src` directly onto the single active OS media session without ever
+   * waking an idle secondary `<audio>` element that mobile browsers suspend in background tabs!).
+   */
+  primaryAudioElement?: HTMLAudioElement | null;
+  /** Skip calling `el.pause()` before swapping `el.src` to preserve active iOS/Android background session */
+  skipInitialPause?: boolean;
+  /** Optional fallback unlocked audio element */
   fallbackAudioElement?: HTMLAudioElement | null;
 }): Promise<{ played: boolean; mode: 'openai-tts' | 'recorded-audio' | 'browser-voice' | 'silent'; error?: string }> {
   if (typeof window === 'undefined') {
@@ -560,30 +577,44 @@ export async function playChancellorAudioOrFallback(params: {
       el.onended = null;
       el.onerror = null;
       el.ontimeupdate = null;
-      try {
-        el.pause();
-      } catch { }
+      if (!params.skipInitialPause) {
+        try {
+          el.pause();
+        } catch { }
+      }
 
+      activeVoiceAudioEl = el;
       voicePlayingActive = true;
       voiceUserPaused = false;
       el.muted = Boolean(params.isMuted);
       el.volume = voiceWebAudioActive && el === sharedVoiceAudio ? 1 : vol;
       el.src = playableSrc;
-      el.load();
+      if (!params.skipInitialPause) {
+        el.load();
+      }
 
       let settled = false;
       let nearEndFired = false;
+      let startedPlayback = false;
       let retriedPlay = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let startWatchdog: ReturnType<typeof setTimeout> | null = null;
 
       const done = (ok: boolean, err?: string) => {
         if (settled) return;
         settled = true;
         voicePlayingActive = false;
+        if (activeVoiceAudioEl === el) {
+          activeVoiceAudioEl = null;
+        }
         clearTimeout(watchdog);
         if (retryTimer) {
           clearTimeout(retryTimer);
           retryTimer = null;
+        }
+        if (startWatchdog) {
+          clearTimeout(startWatchdog);
+          startWatchdog = null;
         }
         el.onended = null;
         el.onerror = null;
@@ -602,7 +633,32 @@ export async function playChancellorAudioOrFallback(params: {
       activeCancelResolver = onCancel;
 
       const watchdog = setTimeout(() => done(true), 60_000);
+      // Detect silent background play() hang: if audio hasn't progressed after 4.5s, kick once then fail cleanly
+      startWatchdog = setTimeout(() => {
+        if (settled || startedPlayback || myToken !== activePlaybackToken) return;
+        if (el.currentTime > 0.05 && !el.paused) {
+          startedPlayback = true;
+          return;
+        }
+        if (!retriedPlay) {
+          retriedPlay = true;
+          try {
+            void el.play().catch(() => {});
+          } catch {}
+          startWatchdog = setTimeout(() => {
+            if (!settled && !startedPlayback && el.currentTime <= 0.05) {
+              done(false, 'Audio playback stalled waiting to start in background');
+            }
+          }, 3500);
+        } else {
+          done(false, 'Audio playback stalled waiting to start in background');
+        }
+      }, 4500);
+
       el.ontimeupdate = () => {
+        if (el.currentTime > 0.05) {
+          startedPlayback = true;
+        }
         if (!fireNearEndEarly || nearEndFired || !params.onNearEnd) return;
         const dur = el.duration;
         const cur = el.currentTime || 0;
@@ -614,6 +670,7 @@ export async function playChancellorAudioOrFallback(params: {
         }
       };
       el.onended = () => {
+        startedPlayback = true;
         if (!nearEndFired && params.onNearEnd) {
           nearEndFired = true;
           try {
@@ -627,8 +684,10 @@ export async function playChancellorAudioOrFallback(params: {
       const tryPlay = () => {
         if (settled || myToken !== activePlaybackToken) return;
         const p = el.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch((playErr: any) => {
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            startedPlayback = true;
+          }).catch((playErr: any) => {
             if (settled || myToken !== activePlaybackToken) return;
             const errMsg = playErr?.message || playErr?.name || 'Playback blocked';
             if (!retriedPlay && /abort|interrupt|notready|load/i.test(errMsg)) {
@@ -645,7 +704,7 @@ export async function playChancellorAudioOrFallback(params: {
     });
 
   if (rawUrl) {
-    const primaryEl = getSharedVoiceAudio();
+    const primaryEl = params.primaryAudioElement || getSharedVoiceAudio();
     if (primaryEl) {
       const myToken = ++activePlaybackToken;
       releaseActiveBlobUrl();
@@ -680,18 +739,23 @@ export async function playChancellorAudioOrFallback(params: {
         }
       }
 
-      let audioResult = await attemptPlayOnElement(primaryEl, playableSrc, myToken);
+      const fireNearEnd = !params.primaryAudioElement;
+      let audioResult = await attemptPlayOnElement(primaryEl, playableSrc, myToken, fireNearEnd);
 
-      // Mobile PWA locked-screen rescue: if sharedVoiceAudio was idle for 12+ mins and iOS/Android
-      // blocks play(), fall back immediately to an already-unlocked broadcast deck audio element!
+      // Mobile PWA locked-screen rescue: if primary failed, fall back cleanly to alternate element!
+      const fallbackEl =
+        params.fallbackAudioElement && params.fallbackAudioElement !== primaryEl
+          ? params.fallbackAudioElement
+          : params.primaryAudioElement && sharedVoiceAudio && sharedVoiceAudio !== primaryEl
+            ? sharedVoiceAudio
+            : null;
       if (
         !audioResult.ok &&
         audioResult.err !== 'Cancelled' &&
         myToken === activePlaybackToken &&
-        params.fallbackAudioElement &&
-        params.fallbackAudioElement !== primaryEl
+        fallbackEl
       ) {
-        audioResult = await attemptPlayOnElement(params.fallbackAudioElement, playableSrc, myToken, false);
+        audioResult = await attemptPlayOnElement(fallbackEl, playableSrc, myToken, false);
       }
 
       releaseActiveBlobUrl();
