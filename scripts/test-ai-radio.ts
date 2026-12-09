@@ -33,6 +33,7 @@ import {
 } from '../src/lib/radio/chancellorCatalogIntelligence';
 import { sanitizeAiRadioConfig } from '../src/lib/server/aiRadioStore';
 import { toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
+import { playChancellorAudioOrFallback } from '../src/lib/radio/chancellorVoicePlayer';
 import {
   GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
   GUEST_RADIO_SIGNUP_GATE_MESSAGE,
@@ -373,6 +374,85 @@ check('Server-side FM broadcast mastering lifts quiet OpenAI TTS WAV speech by >
     `Expected >= +12 dB loudness gain, got +${(after.activeRmsDbfs - before.activeRmsDbfs).toFixed(2)} dB`
   );
   assert.ok(after.peakDbfs <= -0.3, `Soft-knee limiter must prevent digital clipping, peak=${after.peakDbfs}`);
+});
+
+check('Mobile Deck A voice transition calls play() synchronously with zero awaits and preserves onEndedSync handlers', () => {
+  const prevWindow = (globalThis as any).window;
+  let playCalls = 0;
+  let pauseCalls = 0;
+  let loadCalls = 0;
+  let syncedNextSong = false;
+  const nextSongEndedHandler = () => {};
+
+  const mockAudioEl: any = {
+    src: '/audio/uploads/song3.mp3',
+    loop: true,
+    muted: false,
+    volume: 1,
+    paused: false,
+    ended: true,
+    currentTime: 180,
+    duration: 180,
+    onended: null,
+    onerror: null,
+    ontimeupdate: null,
+    oncanplay: null,
+    play() {
+      playCalls += 1;
+      this.paused = false;
+      this.ended = false;
+      return Promise.resolve();
+    },
+    pause() {
+      pauseCalls += 1;
+      this.paused = true;
+    },
+    load() {
+      loadCalls += 1;
+    },
+  };
+
+  (globalThis as any).window = {};
+  try {
+    void playChancellorAudioOrFallback({
+      audioUrl: 'blob:https://chancetekone.com/predecoded-commercial-wav',
+      script: 'ChanceTEK One AI Internet Radio commercial spot',
+      volume: 0.9,
+      isMuted: false,
+      primaryAudioElement: mockAudioEl,
+      skipInitialPause: true,
+      skipClientMastering: true,
+      onEndedSync: (el: any) => {
+        syncedNextSong = true;
+        el.src = '/audio/uploads/song4.mp3';
+        el.onended = nextSongEndedHandler;
+        el.play();
+        return true;
+      },
+    });
+
+    // CRITICAL: Must have already swapped src & called play() SYNCHRONOUSLY before returning!
+    assert.equal(playCalls, 1, 'Expected synchronous play() call with ZERO awaits before mobile announcement');
+    assert.equal(pauseCalls, 0, 'Must NOT call pause() before swapping src on mobile Deck A');
+    assert.equal(loadCalls, 0, 'Must NOT call load() before swapping src on mobile Deck A');
+    assert.equal(mockAudioEl.loop, false, 'Must reset loop=false before playing announcement');
+    assert.equal(mockAudioEl.src, 'blob:https://chancetekone.com/predecoded-commercial-wav');
+    assert.equal(typeof mockAudioEl.onended, 'function');
+
+    // Fire commercial onended -> must synchronously hand off to Song 4 AND preserve Song 4's onended!
+    mockAudioEl.onended();
+    assert.equal(syncedNextSong, true, 'onEndedSync must execute synchronously inside commercial onended');
+    assert.equal(playCalls, 2, 'Song 4 play() must fire synchronously inside commercial onended');
+    assert.equal(mockAudioEl.src, '/audio/uploads/song4.mp3');
+    assert.equal(
+      mockAudioEl.onended,
+      nextSongEndedHandler,
+      'done() must preserve Song 4 onended handler after synchronous handoff'
+    );
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+  }
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);

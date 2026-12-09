@@ -28,6 +28,7 @@ let activePlaybackToken = 0;
 let activeCancelResolver: (() => void) | null = null;
 let voicePlayingActive = false;
 let voiceUserPaused = false;
+let cachedMobileKeepaliveBlobUrl: string | null = null;
 
 // Desktop-only Pro FM Broadcast Voice Mastering Bus (+6.8 dB makeup gain + vocal clarity EQ + soft limiter)
 // Never enabled on iOS/Android mobile PWAs so native OS background playback is never interrupted!
@@ -43,11 +44,16 @@ function isMobileOrPwaVoiceEnv(): boolean {
     /iPad|iPhone|iPod/i.test(ua) ||
     (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
   const isAndroid = /Android/i.test(ua);
+  const isMobileUa = /Mobile|Mobi|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isCoarseMobileViewport =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    Math.min(window.innerWidth || 9999, window.screen?.width || 9999) <= 1024;
   const isStandalonePwa =
     Boolean((navigator as any).standalone) ||
     (typeof window.matchMedia === 'function' &&
       window.matchMedia('(display-mode: standalone)').matches);
-  return isIOS || isAndroid || isStandalonePwa;
+  return isIOS || isAndroid || isMobileUa || isCoarseMobileViewport || isStandalonePwa;
 }
 
 function ensureDesktopVoiceMasteringBus(el: HTMLAudioElement, volume: number, isMuted: boolean): void {
@@ -214,6 +220,31 @@ export function isChancellorVoiceActive(): boolean {
   return voicePlayingActive;
 }
 
+export function isChancellorVoiceUserPaused(): boolean {
+  return voiceUserPaused;
+}
+
+/**
+ * Generates and caches a 2-second valid PCM silent WAV Blob URL (32 KB in RAM).
+ * Used ONLY on mobile devices during rare unavoidable background fetches so Deck A
+ * stays actively playing (looping silent PCM) and iOS Safari / Android Chrome NEVER
+ * suspend the background tab or release the OS MediaSession before the announcement starts.
+ */
+export function getMobileSilentKeepaliveBlobUrl(): string {
+  if (cachedMobileKeepaliveBlobUrl) return cachedMobileKeepaliveBlobUrl;
+  if (typeof window === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return SILENT_WAV_DATA_URI;
+  }
+  try {
+    const samples = new Float32Array(16000); // 2.0 seconds @ 8kHz mono PCM
+    const blob = encodeMonoWavBlob(samples, 8000);
+    cachedMobileKeepaliveBlobUrl = URL.createObjectURL(blob);
+    return cachedMobileKeepaliveBlobUrl;
+  } catch {
+    return SILENT_WAV_DATA_URI;
+  }
+}
+
 function releaseActiveBlobUrl(): void {
   if (activeBlobUrl) {
     try {
@@ -237,6 +268,8 @@ export function stopChancellorVoice(): void {
     el.onended = null;
     el.onerror = null;
     el.ontimeupdate = null;
+    el.oncanplay = null;
+    el.loop = false;
     try {
       el.pause();
     } catch { }
@@ -545,6 +578,15 @@ export async function playChancellorAudioOrFallback(params: {
   primaryAudioElement?: HTMLAudioElement | null;
   /** Skip calling `el.pause()` before swapping `el.src` to preserve active iOS/Android background session */
   skipInitialPause?: boolean;
+  /** Skip offline client-side audio mastering to guarantee ZERO `await`s before `el.play()` on mobile */
+  skipClientMastering?: boolean;
+  /**
+   * Synchronous handoff callback executed INSIDE `el.onended` BEFORE Promise resolution.
+   * Return `true` when the caller synchronously swapped `el.src = nextSongUrl` and called `el.play()`
+   * right inside this stack frame so mobile OSes NEVER suspend the background audio session between
+   * an announcement ending and the next song starting!
+   */
+  onEndedSync?: (el: HTMLAudioElement) => boolean;
   /** Optional fallback unlocked audio element */
   fallbackAudioElement?: HTMLAudioElement | null;
 }): Promise<{ played: boolean; mode: 'openai-tts' | 'recorded-audio' | 'browser-voice' | 'silent'; error?: string }> {
@@ -577,6 +619,8 @@ export async function playChancellorAudioOrFallback(params: {
       el.onended = null;
       el.onerror = null;
       el.ontimeupdate = null;
+      el.oncanplay = null;
+      el.loop = false;
       if (!params.skipInitialPause) {
         try {
           el.pause();
@@ -596,11 +640,11 @@ export async function playChancellorAudioOrFallback(params: {
       let settled = false;
       let nearEndFired = false;
       let startedPlayback = false;
-      let retriedPlay = false;
+      let playRetryCount = 0;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let startWatchdog: ReturnType<typeof setTimeout> | null = null;
 
-      const done = (ok: boolean, err?: string) => {
+      const done = (ok: boolean, err?: string, preserveElementHandlers = false) => {
         if (settled) return;
         settled = true;
         voicePlayingActive = false;
@@ -616,15 +660,19 @@ export async function playChancellorAudioOrFallback(params: {
           clearTimeout(startWatchdog);
           startWatchdog = null;
         }
-        el.onended = null;
-        el.onerror = null;
-        el.ontimeupdate = null;
+        if (!preserveElementHandlers) {
+          el.onended = null;
+          el.onerror = null;
+          el.ontimeupdate = null;
+          el.oncanplay = null;
+        }
         if (activeCancelResolver === onCancel) {
           activeCancelResolver = null;
         }
         resolve({ ok, err });
       };
       const onCancel = () => {
+        el.loop = false;
         try {
           el.pause();
         } catch { }
@@ -640,8 +688,8 @@ export async function playChancellorAudioOrFallback(params: {
           startedPlayback = true;
           return;
         }
-        if (!retriedPlay) {
-          retriedPlay = true;
+        if (playRetryCount < 2) {
+          playRetryCount += 1;
           try {
             void el.play().catch(() => {});
           } catch {}
@@ -671,13 +719,32 @@ export async function playChancellorAudioOrFallback(params: {
       };
       el.onended = () => {
         startedPlayback = true;
-        if (!nearEndFired && params.onNearEnd) {
+        if (!nearEndFired && fireNearEndEarly && params.onNearEnd) {
           nearEndFired = true;
           try {
             params.onNearEnd();
           } catch { }
         }
-        done(true);
+        // Clear voice handlers BEFORE synchronous handoff so the caller can immediately
+        // attach the next song's onended/onerror and call el.src = next; el.play() in this
+        // exact same call stack without losing the mobile OS background audio session!
+        el.onended = null;
+        el.onerror = null;
+        el.ontimeupdate = null;
+        el.oncanplay = null;
+        voicePlayingActive = false;
+        if (activeVoiceAudioEl === el) {
+          activeVoiceAudioEl = null;
+        }
+        let handedOff = false;
+        if (params.onEndedSync) {
+          try {
+            handedOff = params.onEndedSync(el) === true;
+          } catch {
+            handedOff = false;
+          }
+        }
+        done(true, undefined, handedOff);
       };
       el.onerror = () => done(false, 'Audio decode/network error');
 
@@ -690,9 +757,15 @@ export async function playChancellorAudioOrFallback(params: {
           }).catch((playErr: any) => {
             if (settled || myToken !== activePlaybackToken) return;
             const errMsg = playErr?.message || playErr?.name || 'Playback blocked';
-            if (!retriedPlay && /abort|interrupt|notready|load/i.test(errMsg)) {
-              retriedPlay = true;
-              retryTimer = setTimeout(tryPlay, 180);
+            if (playRetryCount < 2 && /abort|interrupt|notready|load/i.test(errMsg)) {
+              playRetryCount += 1;
+              el.oncanplay = () => {
+                el.oncanplay = null;
+                if (!settled && !startedPlayback && el.paused && myToken === activePlaybackToken) {
+                  tryPlay();
+                }
+              };
+              retryTimer = setTimeout(tryPlay, 140);
               return;
             }
             done(false, errMsg);
@@ -713,10 +786,17 @@ export async function playChancellorAudioOrFallback(params: {
       const isDataUri = rawUrl.startsWith('data:audio/');
       const isPredecodedBlob = rawUrl.startsWith('blob:');
 
-      // For any unmastered MP3 voice clip (fallback MP3 / custom uploaded spot), run fast offline
-      // FM broadcast loudness mastering on ALL platforms. Server-mastered WAV clips skip straight
-      // to zero-latency Blob URL decoding!
-      if ((isDataUri && !rawUrl.startsWith('data:audio/wav')) || isPredecodedBlob) {
+      // CRITICAL MOBILE BACKGROUND FIX:
+      // Pre-decoded `blob:` URLs (already server-mastered WAV!) and `data:audio/wav` URIs MUST
+      // NEVER hit an `await` (like `fetch(blobUrl)` or `setTimeout`) before `el.play()`.
+      // Zero `await`s guarantees `el.src = playableSrc; el.play()` runs SYNCHRONOUSLY inside
+      // the previous song's `onended` stack so iOS/Android NEVER suspend the background tab!
+      if (
+        !params.skipClientMastering &&
+        !isPredecodedBlob &&
+        isDataUri &&
+        !rawUrl.startsWith('data:audio/wav')
+      ) {
         const boostedUrl = await Promise.race([
           buildBroadcastBoostedBlobUrl(rawUrl),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
