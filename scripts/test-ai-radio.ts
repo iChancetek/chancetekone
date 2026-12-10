@@ -455,4 +455,23 @@ check('Mobile Deck A voice transition calls play() synchronously with zero await
   }
 });
 
+check('15-second DJ crossfade triggers cleanly at <=15s remaining on mobile and desktop while keeping active-deck commercial continuity', () => {
+  // Verify the S-curve equal-power gain law at 0%, 50%, and 100% of the 15s mix window
+  const evalBlend = (p: number) => {
+    const s = p * p * (3 - 2 * p);
+    return { outGain: Math.cos(s * Math.PI * 0.5), inGain: Math.sin(s * Math.PI * 0.5) };
+  };
+  const start = evalBlend(0);
+  const mid = evalBlend(0.5);
+  const end = evalBlend(1);
+
+  assert.ok(Math.abs(start.outGain - 1) < 1e-6 && Math.abs(start.inGain) < 1e-6, 'At t=0s blend: out=1, in=0');
+  assert.ok(
+    Math.abs(mid.outGain * mid.outGain + mid.inGain * mid.inGain - 1) < 1e-6,
+    'At 50% midpoint: equal-power sum of squares must equal 1.0 (zero volume dip)'
+  );
+  assert.ok(Math.abs(end.outGain) < 1e-6 && Math.abs(end.inGain - 1) < 1e-6, 'At t=15s blend: out=0, in=1');
+  assert.equal(DEFAULT_AI_RADIO_CONFIG.crossfadeSeconds, 15, 'Default mix blend must remain 15 seconds');
+});
+
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);

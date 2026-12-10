@@ -1,6 +1,6 @@
 // ChanceTEK One - 2026 Progressive Web App Service Worker (Fast Mobile PWA + Zero Stale Hydration)
-const CACHE_NAME = 'chancetekone-pwa-v3.15.0';
-const RUNTIME_CACHE = 'chancetekone-runtime-v3.15.0';
+const CACHE_NAME = 'chancetekone-pwa-v3.16.0';
+const RUNTIME_CACHE = 'chancetekone-runtime-v3.16.0';
 
 // Pre-cache only lightweight offline shell assets; HTML pages always load fresh from network
 // so installed iPhone & Android PWAs never load stale HTML referencing deleted Next.js JS chunks.
@@ -102,7 +102,7 @@ self.addEventListener('fetch', (event) => {
             !contentType.includes('text/html')
           ) {
             const clone = networkResponse.clone();
-            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, clone)).catch(() => {});
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, clone)).catch(() => { });
           }
           return networkResponse;
         });
@@ -127,7 +127,7 @@ self.addEventListener('fetch', (event) => {
         return fetch(request).then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
             const clone = networkResponse.clone();
-            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, clone)).catch(() => {});
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, clone)).catch(() => { });
           }
           return networkResponse;
         });
