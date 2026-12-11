@@ -8,6 +8,7 @@ import {
 } from '@/lib/server/aiRadioStore';
 import {
   ChancellorVoiceId,
+  CommercialDailyBriefingPayload,
   getRadioStationDefinition,
   OFFICIAL_RADIO_IDENTITY,
   RadioStationId,
@@ -15,6 +16,7 @@ import {
   VerifiedWeatherReport,
 } from '@/types/aiRadio';
 import { formatLiveWelcomeScript } from '@/lib/radio/chancellorCatalogIntelligence';
+import { buildDailyBriefingSpeech } from '@/lib/radio/dailyBriefingFormatter';
 import { masterBroadcastWavBuffer } from '@/lib/radio/broadcastAudioMastering';
 import { GUEST_RADIO_SIGNUP_ANNOUNCEMENT } from '@/lib/auth/guestPreviewGate';
 import {
@@ -120,6 +122,7 @@ function buildChancellorScript(params: {
   previousTrack?: { title: string; artistName: string };
   weather?: VerifiedWeatherReport | null;
   entertainment?: VerifiedEntertainmentHeadline | null;
+  dailyBriefing?: CommercialDailyBriefingPayload | null;
 }): string {
   const station = getRadioStationDefinition(params.stationId || 'all-eras');
   const stationPhrase =
@@ -201,6 +204,11 @@ function buildChancellorScript(params: {
 
     if (params.weather && params.weather.available) {
       segments.push(buildWeatherSpeech(params.weather));
+    }
+
+    const dailyBriefingSpeech = buildDailyBriefingSpeech(params.dailyBriefing);
+    if (dailyBriefingSpeech) {
+      segments.push(dailyBriefingSpeech);
     }
 
     if (params.entertainment && params.entertainment.title) {
@@ -317,7 +325,7 @@ async function synthesizeChancellorVoice(
   regenerate = false,
   segmentType: ChancellorSegmentType = 'station-welcome'
 ): Promise<{ audioUrl: string | null; modelUsed: string; fromCache?: boolean; ttsError?: string }> {
-  const cleanInput = script.trim().slice(0, 900);
+  const cleanInput = script.trim().slice(0, 1250);
   if (!cleanInput) return { audioUrl: null, modelUsed: 'none' };
 
   // Full multi-part commercial breaks & guest sign-up announcements route directly through
@@ -579,6 +587,7 @@ export async function POST(request: NextRequest) {
       previousTrack: body.previousTrack,
       weather: body.weather || null,
       entertainment: body.entertainment || null,
+      dailyBriefing: body.dailyBriefing || null,
     });
 
     const validVoices: ChancellorVoiceId[] = ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'];

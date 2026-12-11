@@ -299,6 +299,42 @@ export interface VerifiedEntertainmentReport {
   fetchedAt: string;
 }
 
+export interface VerifiedMarketIndexQuote {
+  symbol: string;
+  name: string;
+  price: number;
+  changePercent: number;
+}
+
+export interface VerifiedCryptoQuote {
+  symbol: string;
+  name: string;
+  priceUsd: number;
+  changePercent24h: number;
+}
+
+export interface VerifiedNationalHeadline {
+  id: string;
+  title: string;
+  source: string;
+  publishedAt: string;
+  link?: string;
+}
+
+export interface VerifiedDailyBriefingReport {
+  available: boolean;
+  stocks: VerifiedMarketIndexQuote[];
+  crypto: VerifiedCryptoQuote[];
+  nationalNews: VerifiedNationalHeadline[];
+  fetchedAt: string;
+}
+
+export interface CommercialDailyBriefingPayload {
+  stocks?: VerifiedMarketIndexQuote[];
+  crypto?: VerifiedCryptoQuote[];
+  nationalHeadline?: VerifiedNationalHeadline | null;
+}
+
 export interface EligibleRadioTrack {
   id: string;
   title: string;

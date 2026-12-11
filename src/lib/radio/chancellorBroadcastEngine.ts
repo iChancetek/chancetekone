@@ -23,6 +23,7 @@ import {
   BroadcastLogEntry,
   BroadcastPhase,
   ChancellorBroadcastSnapshot,
+  CommercialDailyBriefingPayload,
   DEFAULT_AI_RADIO_CONFIG,
   EligibleRadioTrack,
   getRadioStationDefinition,
@@ -31,6 +32,7 @@ import {
   RadioCommercialSpot,
   RadioStationId,
   TtsMetricsSnapshot,
+  VerifiedDailyBriefingReport,
   VerifiedEntertainmentHeadline,
   VerifiedEntertainmentReport,
   VerifiedWeatherReport,
@@ -52,6 +54,7 @@ import {
   saveStationRotationHistory,
   shouldTriggerCommercialBreak,
 } from './chancellorCatalogIntelligence';
+import { shouldIncludeDailyBriefingInBreak } from './dailyBriefingFormatter';
 import {
   dataUriToBlobUrl,
   getMobileSilentKeepaliveBlobUrl,
@@ -126,6 +129,7 @@ interface PreparedCommercialBreak {
   includeWeather: boolean;
   weatherReport: VerifiedWeatherReport | null;
   entertainmentItem: VerifiedEntertainmentHeadline | null;
+  dailyBriefing: CommercialDailyBriefingPayload | null;
 }
 
 interface ActiveCrossfadeState {
@@ -217,6 +221,9 @@ class ChancellorBroadcastEngine {
   private weatherReport: VerifiedWeatherReport | null = null;
   private entertainmentReport: VerifiedEntertainmentReport | null = null;
   private lastEntertainmentIdx = -1;
+  private dailyBriefingReport: VerifiedDailyBriefingReport | null = null;
+  private dailyBriefingFetchedAtMs = 0;
+  private lastNationalNewsIdx = -1;
   private pendingStationNotice: string | null = null;
   private statusNotice: string | null = null;
   private errorMessage: string | null = null;
@@ -786,8 +793,54 @@ class ChancellorBroadcastEngine {
       this.entertainmentReport = null;
     }
 
+    jobs.push(this.refreshDailyBriefingFeed());
+
     await Promise.all(jobs);
     this.emit();
+  }
+
+  private async refreshDailyBriefingFeed(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    try {
+      const res = await fetch('/api/ai-radio/daily-briefing', { cache: 'no-store' });
+      const body = await res.json().catch(() => null);
+      if (body?.ok && body.available && body.briefing) {
+        this.dailyBriefingReport = body.briefing;
+        this.dailyBriefingFetchedAtMs = Date.now();
+      }
+    } catch {
+      // Keep last valid snapshot if transient network glitch; never fabricate
+    }
+  }
+
+  private pickDailyBriefingForBreak(
+    breakNumber: number,
+    advanceHeadlineCursor: boolean
+  ): CommercialDailyBriefingPayload | null {
+    if (!shouldIncludeDailyBriefingInBreak(breakNumber)) return null;
+    const report = this.dailyBriefingReport;
+    if (!report?.available) return null;
+
+    let nationalHeadline = null;
+    if (report.nationalNews.length > 0) {
+      const nextIdx = (this.lastNationalNewsIdx + 1) % report.nationalNews.length;
+      if (advanceHeadlineCursor) {
+        this.lastNationalNewsIdx = nextIdx;
+      }
+      nationalHeadline = report.nationalNews[nextIdx];
+    }
+
+    const stocks = report.stocks.slice(0, 3);
+    const crypto = report.crypto.slice(0, 2);
+    if (stocks.length === 0 && crypto.length === 0 && !nationalHeadline) {
+      return null;
+    }
+
+    return {
+      stocks,
+      crypto,
+      nationalHeadline,
+    };
   }
 
   public refreshEligibleCatalog(): void {
@@ -2052,6 +2105,17 @@ class ChancellorBroadcastEngine {
           history.recentCommercialIds
         );
 
+        const upcomingBreakNumber = this.totalCommercialBreaks + 1;
+        if (
+          shouldIncludeDailyBriefingInBreak(upcomingBreakNumber) &&
+          (!this.dailyBriefingReport?.available ||
+            Date.now() - this.dailyBriefingFetchedAtMs > 10 * 60 * 1000)
+        ) {
+          await this.refreshDailyBriefingFeed();
+          if (this.sessionToken !== token) return;
+        }
+        const dailyBriefing = this.pickDailyBriefingForBreak(upcomingBreakNumber, false);
+
         const includeWeather =
           this.config.weatherEnabled &&
           this.listenerPrefs.weatherEnabled &&
@@ -2059,6 +2123,7 @@ class ChancellorBroadcastEngine {
 
         let entertainmentItem: VerifiedEntertainmentHeadline | null = null;
         if (
+          !dailyBriefing &&
           this.config.entertainmentEnabled &&
           this.listenerPrefs.entertainmentEnabled &&
           this.entertainmentReport?.available &&
@@ -2101,6 +2166,7 @@ class ChancellorBroadcastEngine {
             commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
+            dailyBriefing,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,
@@ -2137,6 +2203,7 @@ class ChancellorBroadcastEngine {
           includeWeather,
           weatherReport: includeWeather ? this.weatherReport : null,
           entertainmentItem,
+          dailyBriefing,
         };
       } catch {
         // Fallback: runCommercialBreak will synthesize on-demand if pre-fetch failed
@@ -3380,9 +3447,34 @@ class ChancellorBroadcastEngine {
         this.listenerPrefs.weatherEnabled &&
         Boolean(this.weatherReport?.available);
 
+    let dailyBriefing: CommercialDailyBriefingPayload | null = prepared?.dailyBriefing || null;
+    if (prepared === null && shouldIncludeDailyBriefingInBreak(this.totalCommercialBreaks)) {
+      if (
+        !this.dailyBriefingReport?.available ||
+        Date.now() - this.dailyBriefingFetchedAtMs > 10 * 60 * 1000
+      ) {
+        if (this.nativeMobileAudioMode) {
+          this.engageMobileDeckKeepalive(token);
+        }
+        await Promise.race([
+          this.refreshDailyBriefingFeed(),
+          new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+        ]);
+        if (this.sessionToken !== token || !this.listenerPowerOn || !this.config.stationEnabled) return;
+      }
+      dailyBriefing = this.pickDailyBriefingForBreak(this.totalCommercialBreaks, true);
+    } else if (
+      prepared?.dailyBriefing?.nationalHeadline &&
+      this.dailyBriefingReport?.nationalNews?.length
+    ) {
+      this.lastNationalNewsIdx =
+        (this.lastNationalNewsIdx + 1) % this.dailyBriefingReport.nationalNews.length;
+    }
+
     let entertainmentItem: VerifiedEntertainmentHeadline | null = prepared?.entertainmentItem || null;
     if (
       prepared === null &&
+      !dailyBriefing &&
       this.config.entertainmentEnabled &&
       this.listenerPrefs.entertainmentEnabled &&
       this.entertainmentReport?.available &&
@@ -3421,6 +3513,29 @@ class ChancellorBroadcastEngine {
     }
     if (entertainmentItem) {
       this.appendLog('entertainment', `Entertainment — ${entertainmentItem.source}`, entertainmentItem.title);
+    }
+    if (dailyBriefing) {
+      const summaryBits: string[] = [];
+      if (dailyBriefing.stocks?.length) {
+        summaryBits.push(
+          dailyBriefing.stocks
+            .map((s) => `${s.name} ${s.changePercent >= 0 ? '+' : ''}${s.changePercent.toFixed(1)}%`)
+            .join(' · ')
+        );
+      }
+      if (dailyBriefing.crypto?.length) {
+        summaryBits.push(
+          dailyBriefing.crypto
+            .map((c) => `${c.symbol} $${Math.round(c.priceUsd).toLocaleString('en-US')}`)
+            .join(' · ')
+        );
+      }
+      if (dailyBriefing.nationalHeadline) {
+        summaryBits.push(dailyBriefing.nationalHeadline.title);
+      }
+      if (summaryBits.length > 0) {
+        this.appendLog('entertainment', 'Daily Markets, Crypto & National News', summaryBits.join(' | '));
+      }
     }
 
     if (prepared?.script) {
@@ -3482,7 +3597,9 @@ class ChancellorBroadcastEngine {
       }
       if (this.sessionToken !== token || !this.listenerPowerOn) return;
 
-      const spotHasTrailingReport = Boolean(this.config.ttsEnabled && (includeWeather || entertainmentItem));
+      const spotHasTrailingReport = Boolean(
+        this.config.ttsEnabled && (includeWeather || entertainmentItem || dailyBriefing)
+      );
       await this.withMobileVoiceDeck((mobileEl) =>
         playChancellorAudioOrFallback({
           audioUrl: spot.audioUrl,
@@ -3509,6 +3626,7 @@ class ChancellorBroadcastEngine {
             stationId: this.activeStationId,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
+            dailyBriefing,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,
@@ -3612,6 +3730,7 @@ class ChancellorBroadcastEngine {
             commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
+            dailyBriefing,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,

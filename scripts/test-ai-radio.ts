@@ -35,6 +35,10 @@ import { sanitizeAiRadioConfig } from '../src/lib/server/aiRadioStore';
 import { toCorsSafeDJAudioUrl } from '../src/lib/djchancemix/audioSourceProvider';
 import { playChancellorAudioOrFallback } from '../src/lib/radio/chancellorVoicePlayer';
 import {
+  buildDailyBriefingSpeech,
+  shouldIncludeDailyBriefingInBreak,
+} from '../src/lib/radio/dailyBriefingFormatter';
+import {
   GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
   GUEST_RADIO_SIGNUP_GATE_MESSAGE,
   MAX_GUEST_RADIO_SONGS,
@@ -472,6 +476,42 @@ check('15-second DJ crossfade triggers cleanly at <=15s remaining on mobile and 
   );
   assert.ok(Math.abs(end.outGain) < 1e-6 && Math.abs(end.inGain - 1) < 1e-6, 'At t=15s blend: out=0, in=1');
   assert.equal(DEFAULT_AI_RADIO_CONFIG.crossfadeSeconds, 15, 'Default mix blend must remain 15 seconds');
+});
+
+check('Daily Markets, Crypto & National Current Events briefing rotates into SOME commercials and never fabricates empty data', () => {
+  assert.equal(shouldIncludeDailyBriefingInBreak(1), true);
+  assert.equal(shouldIncludeDailyBriefingInBreak(2), false);
+  assert.equal(shouldIncludeDailyBriefingInBreak(3), true);
+  assert.equal(shouldIncludeDailyBriefingInBreak(4), false);
+
+  // Strict zero-fabrication when unavailable
+  assert.equal(buildDailyBriefingSpeech(null), '');
+  assert.equal(buildDailyBriefingSpeech({ stocks: [], crypto: [], nationalHeadline: null }), '');
+
+  const speech = buildDailyBriefingSpeech({
+    stocks: [
+      { symbol: '^GSPC', name: 'S&P 500', price: 6050.25, changePercent: 0.72 },
+      { symbol: '^DJI', name: 'Dow Jones', price: 44120.5, changePercent: -0.34 },
+      { symbol: '^IXIC', name: 'Nasdaq', price: 19680.1, changePercent: 1.15 },
+    ],
+    crypto: [
+      { symbol: 'BTC', name: 'Bitcoin', priceUsd: 98450, changePercent24h: 2.14 },
+      { symbol: 'ETH', name: 'Ethereum', priceUsd: 3620, changePercent24h: -0.82 },
+    ],
+    nationalHeadline: {
+      id: 'nat_test_1',
+      title: 'Federal Reserve outlines updated economic outlook for U.S. households',
+      source: 'NPR National',
+      publishedAt: new Date().toISOString(),
+    },
+  });
+
+  assert.ok(speech.includes('S&P 500 is up 0.7 percent'), `Expected S&P 500 quote, got: ${speech}`);
+  assert.ok(speech.includes('Dow Jones is down 0.3 percent'), `Expected Dow Jones quote, got: ${speech}`);
+  assert.ok(speech.includes('Nasdaq is up 1.2 percent'), `Expected Nasdaq quote, got: ${speech}`);
+  assert.ok(speech.includes('Bitcoin is near $98,450, up 2.1 percent'), `Expected Bitcoin quote, got: ${speech}`);
+  assert.ok(speech.includes('Ethereum is near $3,620, down 0.8 percent'), `Expected Ethereum quote, got: ${speech}`);
+  assert.ok(speech.includes("today's national news from NPR National"), `Expected national news attribution, got: ${speech}`);
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);
