@@ -39,6 +39,10 @@ import {
   shouldIncludeDailyBriefingInBreak,
 } from '../src/lib/radio/dailyBriefingFormatter';
 import {
+  decodeBroadcastXmlEntities,
+  isSpokenWorthyNationalHeadline,
+} from '../src/lib/server/dailyBriefingService';
+import {
   GUEST_RADIO_SIGNUP_ANNOUNCEMENT,
   GUEST_RADIO_SIGNUP_GATE_MESSAGE,
   MAX_GUEST_RADIO_SONGS,
@@ -512,6 +516,14 @@ check('Daily Markets, Crypto & National Current Events briefing rotates into SOM
   assert.ok(speech.includes('Bitcoin is near $98,450, up 2.1 percent'), `Expected Bitcoin quote, got: ${speech}`);
   assert.ok(speech.includes('Ethereum is near $3,620, down 0.8 percent'), `Expected Ethereum quote, got: ${speech}`);
   assert.ok(speech.includes("today's national news from NPR National"), `Expected national news attribution, got: ${speech}`);
+
+  // Verify HTML entity decoding (&apos;, &#039;) and quiz headline filtering
+  assert.equal(
+    decodeBroadcastXmlEntities("What&#039;s next for Princess Diana&apos;s auction?"),
+    "What's next for Princess Diana's auction?"
+  );
+  assert.equal(isSpokenWorthyNationalHeadline("Fill in the blank in the quiz: ______ sold for $7.2 million?!"), false);
+  assert.equal(isSpokenWorthyNationalHeadline("Senate prepares vote on federal funding bill"), true);
 });
 
 console.log(`\nALL ${passed} CHANCETEK ONE AI INTERNET RADIO Tests PASSED!\n`);

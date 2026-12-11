@@ -16,7 +16,11 @@ import {
   VerifiedWeatherReport,
 } from '@/types/aiRadio';
 import { formatLiveWelcomeScript } from '@/lib/radio/chancellorCatalogIntelligence';
-import { buildDailyBriefingSpeech } from '@/lib/radio/dailyBriefingFormatter';
+import {
+  buildDailyBriefingSpeech,
+  shouldIncludeDailyBriefingInBreak,
+} from '@/lib/radio/dailyBriefingFormatter';
+import { getServerAutoCommercialDailyBriefing } from '@/lib/server/dailyBriefingService';
 import { masterBroadcastWavBuffer } from '@/lib/radio/broadcastAudioMastering';
 import { GUEST_RADIO_SIGNUP_ANNOUNCEMENT } from '@/lib/auth/guestPreviewGate';
 import {
@@ -59,6 +63,7 @@ const MAX_CHANCELLOR_TTS_PER_HOUR = 180;
 const rateState = { count: 0, windowStart: Date.now() };
 let songIntroCounter = 0;
 let stationIdCounter = 0;
+let serverAutoCommercialCounter = 0;
 
 function allowTtsRequest(): boolean {
   const now = Date.now();
@@ -202,17 +207,19 @@ function buildChancellorScript(params: {
       segments.push(params.commercialScript.trim());
     }
 
-    if (params.weather && params.weather.available) {
-      segments.push(buildWeatherSpeech(params.weather));
-    }
-
     const dailyBriefingSpeech = buildDailyBriefingSpeech(params.dailyBriefing);
     if (dailyBriefingSpeech) {
+      // Keep daily-briefing commercial breaks crisp & broadcast-paced (~20s, zero TTS timeout):
+      // station commercial + live Markets, Crypto & National Current Events + next song handoff.
       segments.push(dailyBriefingSpeech);
-    }
+    } else {
+      if (params.weather && params.weather.available) {
+        segments.push(buildWeatherSpeech(params.weather));
+      }
 
-    if (params.entertainment && params.entertainment.title) {
-      segments.push(buildEntertainmentSpeech(params.entertainment));
+      if (params.entertainment && params.entertainment.title) {
+        segments.push(buildEntertainmentSpeech(params.entertainment));
+      }
     }
 
     if (!params.commercialIntroOnly && params.upcomingTrack) {
@@ -499,19 +506,19 @@ async function synthesizeChancellorVoice(
       voice,
       instructions: CHANCELLOR_VOICE_INSTRUCTIONS,
       speed,
-      timeoutMs: 11_000,
+      timeoutMs: 18_000,
     },
     {
       model: AI_CONFIG.ttsHdFallbackModel || 'tts-1-hd',
       voice: hdVoice,
       speed,
-      timeoutMs: 10_000,
+      timeoutMs: 14_000,
     },
     {
       model: AI_CONFIG.ttsLegacyModel || 'tts-1',
       voice: 'onyx',
       speed,
-      timeoutMs: 9_000,
+      timeoutMs: 12_000,
     },
   ];
 
@@ -576,6 +583,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let resolvedDailyBriefing: CommercialDailyBriefingPayload | null = null;
+    if (segmentType === 'commercial-break' && !body.commercialIntroOnly && !body.script) {
+      if (body.dailyBriefing === false) {
+        resolvedDailyBriefing = null;
+      } else if (body.dailyBriefing && typeof body.dailyBriefing === 'object') {
+        resolvedDailyBriefing = body.dailyBriefing as CommercialDailyBriefingPayload;
+      } else {
+        // Server-side auto-injection for cached mobile PWAs or callers that did not pre-fetch dailyBriefing:
+        // automatically includes live Stock Market, Crypto & National Current Events on alternating breaks!
+        serverAutoCommercialCounter += 1;
+        if (shouldIncludeDailyBriefingInBreak(serverAutoCommercialCounter)) {
+          resolvedDailyBriefing = await getServerAutoCommercialDailyBriefing();
+        }
+      }
+    }
+
     const baseScript = buildChancellorScript({
       segmentType,
       welcomeTemplate: cfg.welcomeScript,
@@ -587,7 +610,7 @@ export async function POST(request: NextRequest) {
       previousTrack: body.previousTrack,
       weather: body.weather || null,
       entertainment: body.entertainment || null,
-      dailyBriefing: body.dailyBriefing || null,
+      dailyBriefing: resolvedDailyBriefing,
     });
 
     const validVoices: ChancellorVoiceId[] = ['cedar', 'onyx', 'ash', 'ballad', 'verse', 'echo'];

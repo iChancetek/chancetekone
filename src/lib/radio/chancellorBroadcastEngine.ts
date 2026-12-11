@@ -2117,6 +2117,7 @@ class ChancellorBroadcastEngine {
         const dailyBriefing = this.pickDailyBriefingForBreak(upcomingBreakNumber, false);
 
         const includeWeather =
+          !dailyBriefing &&
           this.config.weatherEnabled &&
           this.listenerPrefs.weatherEnabled &&
           Boolean(this.weatherReport?.available);
@@ -2166,7 +2167,7 @@ class ChancellorBroadcastEngine {
             commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
-            dailyBriefing,
+            dailyBriefing: dailyBriefing || false,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,
@@ -3440,13 +3441,6 @@ class ChancellorBroadcastEngine {
     this.activeCommercialTitle = spot?.title || 'ChanceTEK One AI Internet Radio Station ID';
     this.chancellorSegmentLabel = `Commercial Break · ${this.activeCommercialTitle}`;
 
-    const includeWeather =
-      prepared !== null
-        ? prepared.includeWeather
-        : this.config.weatherEnabled &&
-        this.listenerPrefs.weatherEnabled &&
-        Boolean(this.weatherReport?.available);
-
     let dailyBriefing: CommercialDailyBriefingPayload | null = prepared?.dailyBriefing || null;
     if (prepared === null && shouldIncludeDailyBriefingInBreak(this.totalCommercialBreaks)) {
       if (
@@ -3470,6 +3464,14 @@ class ChancellorBroadcastEngine {
       this.lastNationalNewsIdx =
         (this.lastNationalNewsIdx + 1) % this.dailyBriefingReport.nationalNews.length;
     }
+
+    const includeWeather =
+      prepared !== null
+        ? prepared.includeWeather
+        : !dailyBriefing &&
+        this.config.weatherEnabled &&
+        this.listenerPrefs.weatherEnabled &&
+        Boolean(this.weatherReport?.available);
 
     let entertainmentItem: VerifiedEntertainmentHeadline | null = prepared?.entertainmentItem || null;
     if (
@@ -3626,7 +3628,7 @@ class ChancellorBroadcastEngine {
             stationId: this.activeStationId,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
-            dailyBriefing,
+            dailyBriefing: dailyBriefing || false,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,
@@ -3730,7 +3732,7 @@ class ChancellorBroadcastEngine {
             commercialScript: spot?.script || OFFICIAL_RADIO_IDENTITY.primaryBranding,
             weather: includeWeather ? this.weatherReport : null,
             entertainment: entertainmentItem,
-            dailyBriefing,
+            dailyBriefing: dailyBriefing || false,
             upcomingTrack: upcomingTrack
               ? {
                 title: upcomingTrack.title,
